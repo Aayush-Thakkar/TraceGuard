@@ -137,10 +137,17 @@ async def investigate_package(body: InvestigateRequest):
         raise HTTPException(status_code=404, detail="Session not found")
     from intelligence import investigate_package_in_session
     try:
-        return investigate_package_in_session(session, body.package, body.mode)
+        result = investigate_package_in_session(session, body.package, body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+    save_investigation(
+        result["session_id"],
+        result["package"],
+        result["mode"],
+        result["verdict"],
+        result["evidence"],
+    )
+    return result
 
 @app.get("/api/report/{session_id}", response_model=ReportResponse)
 async def get_report(session_id: str):
