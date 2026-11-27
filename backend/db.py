@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import os
 import sqlite3
@@ -7,12 +8,17 @@ from pathlib import Path
 DB_PATH = Path(os.getenv("TRACEGUARD_DB", Path(__file__).parent / "traceguard.db"))
 
 
-def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
+@contextmanager
+def get_conn(db_path: Path | str | None = None):
     path = Path(db_path) if db_path else DB_PATH
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db(db_path: Path | str | None = None) -> None:
