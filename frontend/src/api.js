@@ -28,3 +28,4 @@ export async function investigatePackage({ session_id, package: pkg, mode }) {
 export async function getReport(sessionId) {
   return jsonOrThrow(await fetch(`${BASE}/report/${encodeURIComponent(sessionId)}`));
 }
+

@@ -1,11 +1,28 @@
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from contextlib import asynccontextmanager
+import uuid
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="TraceGuard API")
+from db import get_session as db_get_session, init_db, save_session
+from parsers import parse_manifest
 
 
-class ScanResponse(BaseModel):
-    session_id: str
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="TraceGuard API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class TreeNode(BaseModel):
@@ -65,25 +82,54 @@ class ReportResponse(BaseModel):
     recommendations: list[str]
 
 
-@app.post("/api/scan", response_model=ScanResponse)
+def _run_intelligence(ecosystem: str, nodes: list[dict]) -> list[dict]:
+    # shortcut: returns empty findings until Payash's intelligence module (osv_client/registry_client) is added
+    try:
+        from intelligence import analyze_packages  # type: ignore
+    except ImportError:
+        return []
+    return analyze_packages(ecosystem, nodes)
+
+
+@app.post("/api/scan", response_model=SessionResponse)
 async def scan_manifest(file: UploadFile = File(...)):
-    # shortcut: stubbed contract endpoint until SQLite + scanner lane is wired
-    raise HTTPException(status_code=501, detail="Not implemented")
+    content = await file.read()
+    filename = file.filename or "unknown"
+    try:
+        parsed = parse_manifest(filename, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    session_id = uuid.uuid4().hex[:12]
+    ecosystem = parsed["ecosystem"]
+    tree = parsed["tree"]
+    findings = _run_intelligence(ecosystem, tree["nodes"])
+
+    save_session(session_id, filename, ecosystem, tree, findings)
+    return {
+        "session_id": session_id,
+        "filename": filename,
+        "ecosystem": ecosystem,
+        "tree": tree,
+        "findings": findings,
+    }
 
 
 @app.get("/api/sessions/{session_id}", response_model=SessionResponse)
 async def get_session(session_id: str):
-    # shortcut: stubbed contract endpoint until SQLite + scanner lane is wired
-    raise HTTPException(status_code=501, detail="Not implemented")
+    session = db_get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
 
 
 @app.post("/api/investigate", response_model=InvestigateResponse)
 async def investigate_package(body: InvestigateRequest):
-    # shortcut: stubbed contract endpoint until agent/investigation lane is wired
+    # shortcut: stubbed until Payash's Explain/Challenge prompt templates are wired
     raise HTTPException(status_code=501, detail="Not implemented")
 
 
 @app.get("/api/report/{session_id}", response_model=ReportResponse)
 async def get_report(session_id: str):
-    # shortcut: stubbed contract endpoint until dossier generator lane is wired
+    # shortcut: stubbed until M6 report generator is implemented
     raise HTTPException(status_code=501, detail="Not implemented")

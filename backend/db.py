@@ -1,0 +1,112 @@
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(os.getenv("TRACEGUARD_DB", Path(__file__).parent / "traceguard.db"))
+
+
+def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
+    path = Path(db_path) if db_path else DB_PATH
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db(db_path: Path | str | None = None) -> None:
+    with get_conn(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                ecosystem TEXT NOT NULL,
+                tree_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS packages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                direct INTEGER NOT NULL DEFAULT 0,
+                findings_json TEXT NOT NULL DEFAULT '[]',
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS investigations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                package TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                evidence_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            """
+        )
+
+
+def save_session(
+    session_id: str,
+    filename: str,
+    ecosystem: str,
+    tree: dict,
+    findings: list[dict],
+    db_path: Path | str | None = None,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    findings_by_pkg: dict[str, list[dict]] = {}
+    for f in findings:
+        findings_by_pkg.setdefault(f["package"], []).append(f)
+
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO sessions (id, filename, ecosystem, tree_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            (session_id, filename, ecosystem, json.dumps(tree), now),
+        )
+        conn.executemany(
+            "INSERT INTO packages (session_id, name, version, direct, findings_json) VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    session_id,
+                    node["name"],
+                    node["version"],
+                    1 if node.get("direct") else 0,
+                    json.dumps(findings_by_pkg.get(node["name"], [])),
+                )
+                for node in tree.get("nodes", [])
+            ],
+        )
+
+
+def get_session(session_id: str, db_path: Path | str | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT id, filename, ecosystem, tree_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if not row:
+            return None
+
+        pkg_rows = conn.execute(
+            "SELECT findings_json FROM packages WHERE session_id = ?",
+            (session_id,),
+        ).fetchall()
+
+    findings: list[dict] = []
+    for pr in pkg_rows:
+        findings.extend(json.loads(pr["findings_json"]))
+
+    return {
+        "session_id": row["id"],
+        "filename": row["filename"],
+        "ecosystem": row["ecosystem"],
+        "tree": json.loads(row["tree_json"]),
+        "findings": findings,
+    }
+
