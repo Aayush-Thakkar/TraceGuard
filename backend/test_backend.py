@@ -68,6 +68,18 @@ class BackendTests(unittest.TestCase):
             missing = client.get("/api/sessions/doesnotexist")
             self.assertEqual(missing.status_code, 404)
 
+            inv = client.post(
+                "/api/investigate",
+                json={"session_id": sid, "package": "requests", "mode": "explain"},
+            )
+            self.assertEqual(inv.status_code, 200)
+            self.assertEqual(inv.json()["package"], "requests")
+            self.assertTrue(len(inv.json()["evidence"]) > 0)
+
+            rep = client.get(f"/api/report/{sid}")
+            self.assertEqual(rep.status_code, 200)
+            self.assertIn("1 investigations recorded", rep.json()["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

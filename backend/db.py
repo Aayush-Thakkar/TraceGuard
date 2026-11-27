@@ -116,3 +116,37 @@ def get_session(session_id: str, db_path: Path | str | None = None) -> dict | No
         "findings": findings,
     }
 
+
+def save_investigation(
+    session_id: str,
+    package: str,
+    mode: str,
+    verdict: str,
+    evidence: list[str],
+    db_path: Path | str | None = None,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO investigations (session_id, package, mode, verdict, evidence_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, package, mode, verdict, json.dumps(evidence), now),
+        )
+
+
+def get_investigations(session_id: str, db_path: Path | str | None = None) -> list[dict]:
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT package, mode, verdict, evidence_json, created_at FROM investigations WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+    return [
+        {
+            "package": r["package"],
+            "mode": r["mode"],
+            "verdict": r["verdict"],
+            "evidence": json.loads(r["evidence_json"]),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+

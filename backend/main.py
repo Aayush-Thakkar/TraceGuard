@@ -1,11 +1,18 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import uuid
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from db import get_session as db_get_session, init_db, save_session
+from db import (
+    get_investigations as db_get_investigations,
+    get_session as db_get_session,
+    init_db,
+    save_investigation,
+    save_session,
+)
 from parsers import parse_manifest
 
 
@@ -125,11 +132,39 @@ async def get_session(session_id: str):
 
 @app.post("/api/investigate", response_model=InvestigateResponse)
 async def investigate_package(body: InvestigateRequest):
-    # shortcut: stubbed until Payash's Explain/Challenge prompt templates are wired
-    raise HTTPException(status_code=501, detail="Not implemented")
+    session = db_get_session(body.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    from intelligence import investigate_package_in_session
+    try:
+        return investigate_package_in_session(session, body.package, body.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/report/{session_id}", response_model=ReportResponse)
 async def get_report(session_id: str):
-    # shortcut: stubbed until M6 report generator is implemented
-    raise HTTPException(status_code=501, detail="Not implemented")
+    session = db_get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    findings = session["findings"]
+    investigations = db_get_investigations(session_id)
+    pkg_count = len(session["tree"].get("nodes", []))
+    summary = (
+        f"Scanned {session['filename']} ({session['ecosystem']}): "
+        f"{pkg_count} packages, {len(findings)} findings, "
+        f"{len(investigations)} investigations recorded."
+    )
+    recommendations = [
+        f"Review {f['package']}@{f['version']} ({f['severity']}): {f['summary']}"
+        for f in findings
+    ] or ["No security findings detected."]
+
+    return {
+        "session_id": session_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "summary": summary,
+        "findings": findings,
+        "recommendations": recommendations,
+    }
