@@ -165,11 +165,11 @@ function TopologyCanvasInner({
   onSelectNode,
   verifications,
   focusTrigger,
+  onBackToPackage,
   onOpenInvestigate,
   onOpenPackageDetails,
 }) {
   const [riskOnly, setRiskOnly] = useState(false);
-  const [layoutEpoch, setLayoutEpoch] = useState(0);
   const { fitView } = useReactFlow();
   const lastFittedSessionRef = useRef(null);
 
@@ -181,7 +181,7 @@ function TopologyCanvasInner({
         verifications,
         riskOnly,
       }),
-    [session, selectedNodeId, verifications, riskOnly, layoutEpoch]
+    [session, selectedNodeId, verifications, riskOnly]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(computed.nodes);
@@ -205,18 +205,14 @@ function TopologyCanvasInner({
   useEffect(() => {
     setNodes(computed.nodes);
     setEdges(computed.edges);
-    if (
-      lastFittedSessionRef.current !== session?.session_id ||
-      layoutEpoch > 0 ||
-      riskOnly
-    ) {
+    if (lastFittedSessionRef.current !== session?.session_id || riskOnly) {
       lastFittedSessionRef.current = session?.session_id;
       const t = setTimeout(() => {
         fitView({ padding: 0.18, duration: 220 });
       }, 40);
       return () => clearTimeout(t);
     }
-  }, [session?.session_id, layoutEpoch, riskOnly]);
+  }, [session?.session_id, riskOnly]);
 
   // Focus selected node when triggered explicitly from Package view ("View in graph")
   useEffect(() => {
@@ -244,24 +240,35 @@ function TopologyCanvasInner({
 
   return (
     <div className="relative h-full w-full bg-[#131928]">
-      {/* Small Legend */}
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-3 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[12px] text-[#9AA7BD]">
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#EF4444]" />
-          Vulnerable
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B]" />
-          Typosquat
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#22C55E]" />
-          Verified
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#4A5670]" />
-          Normal
-        </span>
+      {/* Top-Left Back Navigation + Small Legend */}
+      <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-2">
+        {onBackToPackage && (
+          <button
+            type="button"
+            onClick={onBackToPackage}
+            className="inline-flex items-center gap-1.5 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:border-[#4A5670] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+          >
+            ← Back to package
+          </button>
+        )}
+        <div className="pointer-events-none flex flex-wrap items-center gap-3 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[12px] text-[#9AA7BD]">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#EF4444]" />
+            Vulnerable
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B]" />
+            Typosquat
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#22C55E]" />
+            Verified
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#4A5670]" />
+            Normal
+          </span>
+        </div>
       </div>
 
       {/* Canvas Toolbar + Floating Selected Package Card at Top-Right */}
@@ -284,13 +291,6 @@ function TopologyCanvasInner({
             className="rounded border border-[#384152] bg-[#1E2837] px-2.5 py-1.5 text-[12px] font-medium text-[#9AA7BD] transition-colors hover:bg-[#2A3547] hover:text-[#F1F5F9]"
           >
             Fit view
-          </button>
-          <button
-            type="button"
-            onClick={() => setLayoutEpoch((n) => n + 1)}
-            className="rounded border border-[#384152] bg-[#1E2837] px-2.5 py-1.5 text-[12px] font-medium text-[#9AA7BD] transition-colors hover:bg-[#2A3547] hover:text-[#F1F5F9]"
-          >
-            Reset
           </button>
         </div>
 

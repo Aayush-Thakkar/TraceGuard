@@ -87,7 +87,7 @@ export function EvidenceTrailBar({
                     >
                       {entry.mode}
                     </span>
-                    <span className="w-[150px] shrink-0 truncate font-mono text-[13px] text-[#F1F5F9]">
+                    <span className="w-[100px] shrink-0 truncate font-mono text-[13px] text-[#F1F5F9] sm:w-[150px]">
                       {entry.package}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[13px] text-[#9AA7BD]">

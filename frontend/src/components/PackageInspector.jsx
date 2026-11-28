@@ -43,6 +43,7 @@ export function PackageInspector({
   onChangeFilter,
   search,
   onChangeSearch,
+  onBackToFindings,
   onViewInGraph,
   onInvestigate,
 }) {
@@ -113,7 +114,20 @@ export function PackageInspector({
     : null;
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-[1280px] flex-col gap-6 overflow-x-hidden px-5 py-6 lg:flex-row">
+    <div className="mx-auto flex h-full w-full max-w-[1280px] flex-col gap-4 overflow-x-hidden px-5 py-5">
+      {onBackToFindings && (
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={onBackToFindings}
+            className="inline-flex items-center gap-1.5 rounded border border-[#384152] bg-[#1E2837]/80 px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:border-[#4A5670] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+          >
+            ← Back to findings
+          </button>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col gap-6 lg:flex-row">
       {/* Left Column (~35%): Packages List */}
       <section className="flex min-h-[280px] w-full flex-col rounded border border-[#384152] bg-[#1E2837] p-4 lg:h-full lg:w-[35%] lg:shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -338,6 +352,7 @@ export function PackageInspector({
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 }

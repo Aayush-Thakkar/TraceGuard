@@ -25,7 +25,12 @@ function getTypeBadgeClasses(rawType) {
   return "bg-[#EF4444]/15 text-[#EF4444] border border-[#EF4444]/30";
 }
 
-export function FindingsDashboard({ session, onOpenFinding, onOpenTopology }) {
+export function FindingsDashboard({
+  session,
+  onBackToUpload,
+  onOpenFinding,
+  onOpenTopology,
+}) {
   const [activeFilter, setActiveFilter] = useState("all");
 
   const nodes = session?.tree?.nodes || [];
@@ -65,6 +70,18 @@ export function FindingsDashboard({ session, onOpenFinding, onOpenTopology }) {
 
   return (
     <div className="mx-auto w-full max-w-[960px] px-6 py-8">
+      {onBackToUpload && (
+        <div className="mb-4">
+          <button
+            type="button"
+            onClick={onBackToUpload}
+            className="inline-flex items-center gap-1.5 rounded border border-[#384152] bg-[#1E2837]/80 px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:border-[#4A5670] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+          >
+            ← Back to upload
+          </button>
+        </div>
+      )}
+
       {/* Calm Summary Line + Graph Shortcut */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <p className="text-[15px] text-[#9AA7BD]">

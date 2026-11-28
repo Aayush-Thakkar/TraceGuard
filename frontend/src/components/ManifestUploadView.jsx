@@ -96,12 +96,13 @@ export function ManifestUploadView({
   onUploadFile,
   onLoadSessionId,
   recentSessions,
+  hasSession = false,
+  onBackToFindings,
   scanning,
   error,
 }) {
   const inputRef = useRef(null);
   const [dragActive, setDragActive] = useState(false);
-  const [sessionInput, setSessionInput] = useState("");
 
   const handleFiles = (files) => {
     if (!files || files.length === 0 || scanning) return;
@@ -117,16 +118,20 @@ export function ManifestUploadView({
     onUploadFile(file);
   };
 
-  const handleSessionSubmit = (e) => {
-    e.preventDefault();
-    const trimmed = sessionInput.trim();
-    if (!trimmed || scanning) return;
-    onLoadSessionId(trimmed);
-  };
-
   return (
     <div className="flex min-h-screen flex-col justify-between bg-[#0B0D14] px-6 py-10 text-[15px] text-[#F1F5F9]">
       <main className="mx-auto my-auto w-full max-w-[960px]">
+        {hasSession && onBackToFindings && (
+          <div className="mb-6">
+            <button
+              type="button"
+              onClick={onBackToFindings}
+              className="inline-flex items-center gap-1.5 rounded border border-[#384152] bg-[#1E2837]/80 px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:border-[#4A5670] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+            >
+              ← Back to findings
+            </button>
+          </div>
+        )}
         {/* Hero with single optional soft blurred glow behind logo & heading only */}
         <div className="relative mb-10 flex flex-col items-center">
           <div
@@ -204,8 +209,12 @@ export function ManifestUploadView({
           </div>
         )}
 
-        {/* Reference Manifests & Resume Session */}
-        <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
+        {/* Reference Manifests & Recent Scans */}
+        <div
+          className={`mt-8 grid grid-cols-1 gap-6 ${
+            recentSessions.length > 0 ? "md:grid-cols-2" : ""
+          }`}
+        >
           <div>
             <h2 className="mb-3 text-[15px] font-medium text-[#F1F5F9]">
               Sample manifests
@@ -233,52 +242,33 @@ export function ManifestUploadView({
             </div>
           </div>
 
-          <div>
-            <h2 className="mb-3 text-[15px] font-medium text-[#F1F5F9]">
-              Resume session
-            </h2>
-            <form onSubmit={handleSessionSubmit} className="flex gap-2">
-              <input
-                type="text"
-                value={sessionInput}
-                onChange={(e) => setSessionInput(e.target.value)}
-                placeholder="Enter session ID..."
-                className="min-w-0 flex-1 rounded border border-[#384152] bg-[#1E2837] px-3.5 py-2 font-mono text-[14px] text-[#F1F5F9] placeholder-[#9AA7BD] focus:border-[#FF6B2C] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={scanning || !sessionInput.trim()}
-                className="rounded bg-[#FF6B2C] px-4 py-2 text-[14px] font-semibold text-[#131928] transition-colors hover:bg-[#FF8A57] disabled:opacity-40"
-              >
-                Load
-              </button>
-            </form>
-
-            {recentSessions.length > 0 && (
-              <div className="mt-4 rounded border border-[#384152] bg-[#1E2837] p-3">
-                <div className="mb-2 text-[12px] font-medium text-[#9AA7BD]">
-                  Recent sessions
-                </div>
+          {recentSessions.length > 0 && (
+            <div>
+              <h2 className="mb-3 text-[15px] font-medium text-[#F1F5F9]">
+                Recent manifests
+              </h2>
+              <div className="rounded border border-[#384152] bg-[#1E2837] p-3">
                 <div className="space-y-1">
                   {recentSessions.slice(0, 4).map((item) => (
                     <button
                       key={item.session_id}
                       type="button"
+                      disabled={scanning}
                       onClick={() => onLoadSessionId(item.session_id)}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[#2A3547]"
+                      className="flex w-full items-center justify-between gap-3 rounded px-2.5 py-2 text-left text-[13px] transition-colors hover:bg-[#2A3547] disabled:opacity-50"
                     >
-                      <span className="truncate text-[#F1F5F9]">
-                        {item.filename} ({item.ecosystem})
+                      <span className="truncate font-mono text-[#F1F5F9]">
+                        {item.filename}
                       </span>
-                      <span className="shrink-0 font-mono text-[12px] text-[#9AA7BD]">
-                        {item.session_id}
+                      <span className="shrink-0 rounded border border-[#384152] bg-[#131928] px-2 py-0.5 font-mono text-[12px] text-[#9AA7BD]">
+                        {item.ecosystem}
                       </span>
                     </button>
                   ))}
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </main>
 

@@ -255,6 +255,7 @@ export async function investigatePackage({ session_id, package: pkg, mode }) {
     }
 
     if (mode === "challenge") {
+      const isTypo = String(finding.type || "").toLowerCase() === "typosquat";
       return {
         session_id,
         package: pkg,
@@ -266,6 +267,47 @@ export async function investigatePackage({ session_id, package: pkg, mode }) {
           `Reachability check: ${finding.reachable ? "Direct manifest entry" : "Transitive / dev-only path"}.`,
           `Inspect imports of '${pkg}' across application source before applying breaking upgrades.`,
           `Validate lockfile provenance via git history to rule out unintended additions.`,
+        ],
+        challenge: isTypo
+          ? {
+              passage: `A teammate suggests ignoring '${pkg}' because no application file imports it directly.`,
+              question: `Why is 'never imported' unsafe to assume for a suspected typosquat like '${pkg}'?`,
+              options: [
+                "Package install hooks (postinstall / setup.py) can execute arbitrary code during installation.",
+                "Typosquats only execute when production traffic reaches an HTTP route.",
+                "Lockfiles automatically block typosquatted install scripts.",
+                "Transitive dependencies cannot run install hooks.",
+              ],
+              correct_index: 0,
+              explanation: "Install lifecycle scripts run during npm/pip install even if app code never imports the package.",
+            }
+          : {
+              passage: `${pkg}@${finding.version} triggered ${finding.id} (${finding.severity}). It is currently marked ${finding.reachable ? "reachable in production" : "dev-only / non-reachable"}.`,
+              question: `What is the best next verification step before pushing an emergency upgrade of ${pkg}?`,
+              options: [
+                finding.reachable
+                  ? `Trace whether untrusted input reaches the vulnerable API in '${pkg}' before testing an upgrade.`
+                  : `Confirm '${pkg}' is excluded from production builds and not exposed via CI scripts.`,
+                "Always force-upgrade immediately without tests because every CVE executes on startup.",
+                "Ignore the alert permanently because pinned lockfiles prevent exploitation.",
+                `Remove '${pkg}' blindly from the manifest without checking dependents.`,
+              ],
+              correct_index: 0,
+              explanation: "Confirming real call-site reachability avoids both unverified exposure and breaking blind upgrades.",
+            },
+      };
+    }
+
+    if (mode === "verify") {
+      return {
+        session_id,
+        package: pkg,
+        mode,
+        verdict: `Before modifying ${pkg}@${finding.version}, confirm runtime reachability and input exposure to turn ${finding.id} into a verified audit decision.`,
+        evidence: [
+          `Checkpoint 1: Have you confirmed whether '${pkg}' executes in production (not just dev/test scripts)?`,
+          `Checkpoint 2: Does untrusted user input reach the flagged functionality in '${pkg}'?`,
+          `Verified fact: Manifest pins ${pkg}@${finding.version} (${finding.severity}).`,
         ],
       };
     }
@@ -292,6 +334,30 @@ export async function investigatePackage({ session_id, package: pkg, mode }) {
   );
 }
 
+export async function listSessions() {
+  if (IS_MOCK_MODE) return [];
+  return jsonOrThrow(await fetch(`${BASE}/sessions`));
+}
+
+export async function verifyPackage({ session_id, package: pkg, status, notes = "" }) {
+  if (IS_MOCK_MODE) {
+    return {
+      session_id,
+      package: pkg,
+      status,
+      notes,
+      updated_at: new Date().toISOString(),
+    };
+  }
+  return jsonOrThrow(
+    await fetch(`${BASE}/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id, package: pkg, status, notes }),
+    })
+  );
+}
+
 export async function getReport(sessionId) {
   if (IS_MOCK_MODE) {
     const session = await getSession(sessionId);
@@ -303,6 +369,8 @@ export async function getReport(sessionId) {
         session.tree?.nodes?.length || 0
       } packages, ${findings.length} findings.`,
       findings,
+      investigations: [],
+      verifications: [],
       recommendations:
         findings.length > 0
           ? findings.map(

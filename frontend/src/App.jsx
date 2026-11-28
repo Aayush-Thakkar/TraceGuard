@@ -4,7 +4,9 @@ import {
   getSession,
   investigatePackage,
   IS_MOCK_MODE,
+  listSessions,
   scanManifest,
+  verifyPackage,
 } from "./api";
 import { AuditDossierModal } from "./components/AuditDossierModal";
 import { BrandLockup } from "./components/BrandLockup";
@@ -21,7 +23,9 @@ import {
 } from "./utils/topology";
 
 const RECENT_STORAGE_KEY = "traceguard_recent_sessions_v1";
+const ACTIVE_SESSION_STORAGE_KEY = "traceguard_active_session_v1";
 const VALID_DEEP_VIEWS = new Set(["package", "graph", "investigate"]);
+const VALID_STEPS = new Set(["explain", "challenge", "verify"]);
 
 const DEEP_DIVE_TABS = [
   { id: "package", label: "Package" },
@@ -44,40 +48,66 @@ function parseRouteFromLocation() {
   const hashSession = hashParams.get("session");
   const hashPkg = hashParams.get("pkg");
   const hashView = hashParams.get("view");
+  const hashStep = hashParams.get("step");
 
   const searchParams = new URLSearchParams(window.location.search);
   const querySession = searchParams.get("session");
-  const pathMatch = window.location.pathname.match(/^\/sessions?\/([A-Za-z0-9_-]+)/);
+  const queryPkg = searchParams.get("pkg");
+  const pathMatch = window.location.pathname.match(
+    /^\/sessions?\/([A-Za-z0-9_-]+)(?:\/(package|graph|investigate))?/
+  );
 
-  const sessionId = hashSession || querySession || (pathMatch ? pathMatch[1] : null);
-  const deepView = VALID_DEEP_VIEWS.has(hashView) ? hashView : null;
+  const sessionId = (pathMatch ? pathMatch[1] : null) || hashSession || querySession;
+  const pathView = pathMatch?.[2] || null;
+  const deepView = VALID_DEEP_VIEWS.has(pathView)
+    ? pathView
+    : VALID_DEEP_VIEWS.has(hashView)
+    ? hashView
+    : null;
+  const step = VALID_STEPS.has(hashStep) ? hashStep : "explain";
+
+  let view = "dashboard";
+  if (hashView === "upload") view = "upload";
+  else if (deepView) view = "deepdive";
 
   return {
     sessionId,
-    pkg: hashPkg || null,
+    view,
+    pkg: queryPkg || hashPkg || null,
     deepView,
+    step,
   };
 }
 
-function writeRouteToLocation({ sessionId, pkg = null, deepView = null }) {
-  if (!sessionId) {
-    if (window.location.pathname !== "/" || window.location.hash) {
-      window.history.replaceState(null, "", "/");
-    }
-    return;
-  }
-
+function buildRouteHash({ sessionId, view = "dashboard", pkg = null, deepView = null, step = null }) {
+  if (!sessionId) return "";
   const params = new URLSearchParams();
   params.set("session", sessionId);
-  if (deepView && VALID_DEEP_VIEWS.has(deepView)) {
+  if (view === "upload") {
+    params.set("view", "upload");
+    return `#${params.toString()}`;
+  }
+  if (view === "deepdive" && deepView && VALID_DEEP_VIEWS.has(deepView)) {
     if (pkg) params.set("pkg", pkg);
     params.set("view", deepView);
+    if (deepView === "investigate") {
+      params.set("step", VALID_STEPS.has(step) ? step : "explain");
+    }
+    return `#${params.toString()}`;
   }
-  const nextHash = `#${params.toString()}`;
-  const targetPath = `/sessions/${encodeURIComponent(sessionId)}`;
-  const nextUrl = `${targetPath}${nextHash}`;
-  if (`${window.location.pathname}${window.location.hash}` !== nextUrl) {
-    window.history.replaceState({ sessionId, pkg, deepView }, "", nextUrl);
+  params.set("view", "findings");
+  return `#${params.toString()}`;
+}
+
+function writeRouteToLocation(route, { replace = false } = {}) {
+  const nextHash = buildRouteHash(route);
+  const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
+  const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (currentUrl === nextUrl) return;
+  if (replace) {
+    window.history.replaceState(route, "", nextUrl);
+  } else {
+    window.history.pushState(route, "", nextUrl);
   }
 }
 
@@ -101,9 +131,16 @@ function pickInitialNodeId(sessionData) {
 export default function App() {
   const fileInputRef = useRef(null);
   const sessionRef = useRef(null);
+  const navStateRef = useRef({
+    view: "upload",
+    deepDiveTab: "package",
+    selectedNodeId: null,
+    activeMode: "explain",
+  });
+  const cacheRef = useRef({});
 
   const [session, setSession] = useState(null);
-  const [view, setView] = useState("dashboard"); // "dashboard" | "deepdive"
+  const [view, setView] = useState("upload"); // "upload" | "dashboard" | "deepdive"
   const [deepDiveTab, setDeepDiveTab] = useState("package"); // "package" | "graph" | "investigate"
   const [selectedNodeId, setSelectedNodeId] = useState(null);
   const [activeMode, setActiveMode] = useState("explain");
@@ -117,10 +154,10 @@ export default function App() {
   const [scanError, setScanError] = useState(null);
 
   const [investigationCache, setInvestigationCache] = useState({});
-  const [loadingInvKey, setLoadingInvKey] = useState(null);
-  const [invError, setInvError] = useState(null);
+  const [loadingInvKeys, setLoadingInvKeys] = useState({});
+  const [invErrors, setInvErrors] = useState({});
 
-  const [verifications] = useState({});
+  const [verifications, setVerifications] = useState({});
   const [trail, setTrail] = useState([]);
 
   const [recentSessions, setRecentSessions] = useState(() => {
@@ -137,14 +174,24 @@ export default function App() {
   const [dossierLoading, setDossierLoading] = useState(false);
   const [dossierError, setDossierError] = useState(null);
 
-  const [sessionLookupOpen, setSessionLookupOpen] = useState(false);
-  const [sessionLookupValue, setSessionLookupValue] = useState("");
-
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
 
+  useEffect(() => {
+    navStateRef.current = { view, deepDiveTab, selectedNodeId, activeMode };
+  }, [view, deepDiveTab, selectedNodeId, activeMode]);
+
+  useEffect(() => {
+    cacheRef.current = investigationCache;
+  }, [investigationCache]);
+
   const rememberSession = useCallback((sess) => {
+    try {
+      localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sess.session_id);
+    } catch {
+      // Ignore storage errors
+    }
     setRecentSessions((prev) => {
       const filtered = prev.filter((item) => item.session_id !== sess.session_id);
       const next = [
@@ -177,17 +224,27 @@ export default function App() {
 
   const runInvestigation = useCallback(
     async (pkgName, mode, force = false, sessionOverride = null) => {
-      const activeSession = sessionOverride || session;
-      if (!activeSession || !pkgName || mode === "verify") return;
+      const activeSession = sessionOverride || sessionRef.current;
+      if (!activeSession || !pkgName) return;
 
       const key = `${activeSession.session_id}::${pkgName}::${mode}`;
-      if (!force && investigationCache[key]) {
-        setInvError(null);
+      if (!force && cacheRef.current[key]) {
+        setInvErrors((prev) => {
+          if (!prev[key]) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
         return;
       }
 
-      setLoadingInvKey(key);
-      setInvError(null);
+      setLoadingInvKeys((prev) => ({ ...prev, [key]: true }));
+      setInvErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       try {
         const res = await investigatePackage({
           session_id: activeSession.session_id,
@@ -203,19 +260,83 @@ export default function App() {
           summary: res.verdict,
         });
       } catch (err) {
-        setInvError(err.message || "Failed to query investigation API");
+        setInvErrors((prev) => ({
+          ...prev,
+          [key]: err.message || "Failed to query investigation API",
+        }));
       } finally {
-        setLoadingInvKey((curr) => (curr === key ? null : curr));
+        setLoadingInvKeys((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       }
     },
-    [session, investigationCache, appendTrail]
+    [appendTrail]
+  );
+
+  const triggerStepInvestigations = useCallback(
+    (pkgName, mode, sessionOverride = null) => {
+      if (!pkgName) return;
+      runInvestigation(pkgName, mode, false, sessionOverride);
+      if (mode === "challenge") {
+        runInvestigation(pkgName, "explain", false, sessionOverride);
+      }
+    },
+    [runInvestigation]
+  );
+
+  const navigateTo = useCallback(
+    (patch, { replace = false } = {}) => {
+      const activeSession = sessionRef.current;
+      const curr = navStateRef.current;
+      const nextView = patch.view !== undefined ? patch.view : curr.view;
+      const nextTab = patch.deepDiveTab !== undefined ? patch.deepDiveTab : curr.deepDiveTab;
+      const nextNodeId =
+        patch.selectedNodeId !== undefined ? patch.selectedNodeId : curr.selectedNodeId;
+      const nextMode = patch.activeMode !== undefined ? patch.activeMode : curr.activeMode;
+
+      navStateRef.current = {
+        view: nextView,
+        deepDiveTab: nextTab,
+        selectedNodeId: nextNodeId,
+        activeMode: nextMode,
+      };
+
+      setView(nextView);
+      setDeepDiveTab(nextTab);
+      setSelectedNodeId(nextNodeId);
+      setActiveMode(nextMode);
+
+      if (activeSession) {
+        const node =
+          nextNodeId && nextNodeId !== ROOT_NODE_ID
+            ? activeSession.tree?.nodes?.find((n) => n.id === nextNodeId) || null
+            : null;
+        writeRouteToLocation(
+          {
+            sessionId: activeSession.session_id,
+            view: nextView,
+            pkg: nextView === "deepdive" ? node?.name || null : null,
+            deepView: nextView === "deepdive" ? nextTab : null,
+            step: nextView === "deepdive" && nextTab === "investigate" ? nextMode : null,
+          },
+          { replace }
+        );
+        if (nextView === "deepdive" && nextTab === "investigate" && node) {
+          triggerStepInvestigations(node.name, nextMode, activeSession);
+        }
+      }
+    },
+    [triggerStepInvestigations]
   );
 
   const hydrateSession = useCallback(
     (sess, originLabel = "scan", routeOverrides = {}) => {
+      sessionRef.current = sess;
       setSession(sess);
       setScanError(null);
-      setInvError(null);
+      setInvErrors({});
       setDossierReport(null);
       setPackageFilter("All");
       setPackageSearch("");
@@ -232,18 +353,36 @@ export default function App() {
       const initialNode = sess.tree?.nodes?.find((n) => n.id === initialId) || null;
       const requestedTab = routeOverrides.deepView;
       const openDeepDive = Boolean(requestedTab || requestedNode);
+      const nextView =
+        routeOverrides.view === "upload"
+          ? "upload"
+          : openDeepDive
+          ? "deepdive"
+          : "dashboard";
       const nextTab = requestedTab || "package";
+      const nextStep = VALID_STEPS.has(routeOverrides.step) ? routeOverrides.step : "explain";
 
+      navStateRef.current = {
+        view: nextView,
+        deepDiveTab: nextTab,
+        selectedNodeId: initialId,
+        activeMode: nextStep,
+      };
       setSelectedNodeId(initialId);
-      setActiveMode("explain");
-      setView(openDeepDive ? "deepdive" : "dashboard");
+      setActiveMode(nextStep);
+      setView(nextView);
       setDeepDiveTab(nextTab);
 
-      writeRouteToLocation({
-        sessionId: sess.session_id,
-        pkg: openDeepDive ? initialNode?.name || null : null,
-        deepView: openDeepDive ? nextTab : null,
-      });
+      writeRouteToLocation(
+        {
+          sessionId: sess.session_id,
+          view: nextView,
+          pkg: nextView === "deepdive" ? initialNode?.name || null : null,
+          deepView: nextView === "deepdive" ? nextTab : null,
+          step: nextView === "deepdive" && nextTab === "investigate" ? nextStep : null,
+        },
+        { replace: originLabel === "url" }
+      );
 
       const pkgCount = sess.tree?.nodes?.length || 0;
       const findingCount = sess.findings?.length || 0;
@@ -258,11 +397,11 @@ export default function App() {
         },
       ]);
 
-      if (openDeepDive && nextTab === "investigate" && initialNode) {
-        runInvestigation(initialNode.name, "explain", false, sess);
+      if (nextView === "deepdive" && nextTab === "investigate" && initialNode) {
+        triggerStepInvestigations(initialNode.name, nextStep, sess);
       }
     },
-    [rememberSession, runInvestigation]
+    [rememberSession, triggerStepInvestigations]
   );
 
   const handleUploadFile = useCallback(
@@ -282,14 +421,12 @@ export default function App() {
   );
 
   const handleLoadSessionId = useCallback(
-    async (sessionId, routeOverrides = {}) => {
+    async (sessionId, routeOverrides = {}, originLabel = "loaded") => {
       setScanning(true);
       setScanError(null);
       try {
         const data = await getSession(sessionId);
-        hydrateSession(data, "loaded", routeOverrides);
-        setSessionLookupOpen(false);
-        setSessionLookupValue("");
+        hydrateSession(data, originLabel, routeOverrides);
       } catch (err) {
         setScanError(err.message || `Session '${sessionId}' not found`);
       } finally {
@@ -300,34 +437,62 @@ export default function App() {
   );
 
   useEffect(() => {
+    listSessions()
+      .then((serverSessions) => {
+        if (!Array.isArray(serverSessions) || serverSessions.length === 0) return;
+        setRecentSessions((prev) => {
+          const seen = new Set(serverSessions.map((s) => s.session_id));
+          return [...serverSessions, ...prev.filter((s) => !seen.has(s.session_id))].slice(0, 8);
+        });
+      })
+      .catch(() => {});
+
     const route = parseRouteFromLocation();
     if (route.sessionId) {
-      handleLoadSessionId(route.sessionId, route);
+      handleLoadSessionId(route.sessionId, route, "url");
     }
 
     const syncFromUrl = () => {
       const next = parseRouteFromLocation();
       if (!next.sessionId) {
-        setSession(null);
-        setSelectedNodeId(null);
+        setView("upload");
+        navStateRef.current = { ...navStateRef.current, view: "upload" };
         return;
       }
+
       const currentSess = sessionRef.current;
       if (currentSess && currentSess.session_id === next.sessionId) {
-        if (next.pkg) {
-          const matchNode = currentSess.tree?.nodes?.find(
-            (n) => n.name.toLowerCase() === next.pkg.toLowerCase()
-          );
-          if (matchNode) setSelectedNodeId(matchNode.id);
-        }
-        if (next.deepView) {
-          setView("deepdive");
-          setDeepDiveTab(next.deepView);
-        } else {
-          setView("dashboard");
+        const matchNode = next.pkg
+          ? currentSess.tree?.nodes?.find(
+              (n) => n.name.toLowerCase() === next.pkg.toLowerCase()
+            )
+          : null;
+        const nextNodeId = next.pkg
+          ? matchNode?.id || navStateRef.current.selectedNodeId
+          : next.deepView === "graph"
+          ? null
+          : navStateRef.current.selectedNodeId;
+        const nextView =
+          next.view === "upload" ? "upload" : next.deepView ? "deepdive" : "dashboard";
+        const nextTab = next.deepView || navStateRef.current.deepDiveTab;
+        const nextStep = next.step || "explain";
+
+        navStateRef.current = {
+          view: nextView,
+          deepDiveTab: nextTab,
+          selectedNodeId: nextNodeId,
+          activeMode: nextStep,
+        };
+        setSelectedNodeId(nextNodeId);
+        setView(nextView);
+        setDeepDiveTab(nextTab);
+        setActiveMode(nextStep);
+
+        if (nextView === "deepdive" && nextTab === "investigate" && matchNode) {
+          triggerStepInvestigations(matchNode.name, nextStep, currentSess);
         }
       } else {
-        handleLoadSessionId(next.sessionId, next);
+        handleLoadSessionId(next.sessionId, next, "url");
       }
     };
 
@@ -337,7 +502,7 @@ export default function App() {
       window.removeEventListener("popstate", syncFromUrl);
       window.removeEventListener("hashchange", syncFromUrl);
     };
-  }, []);
+  }, [handleLoadSessionId, triggerStepInvestigations]);
 
   useEffect(() => {
     if (!dossierOpen) return;
@@ -360,61 +525,53 @@ export default function App() {
     return classifyPackageStatus(pkgFindings, verifications[selectedNode.name]);
   }, [session, selectedNode, verifications]);
 
-  // Keep URL hash synced with current deep-dive view & selected package
-  useEffect(() => {
-    if (!session) return;
-    if (view === "deepdive") {
-      writeRouteToLocation({
-        sessionId: session.session_id,
-        pkg: selectedNode?.name || null,
-        deepView: deepDiveTab,
-      });
-    } else {
-      writeRouteToLocation({
-        sessionId: session.session_id,
-        pkg: null,
-        deepView: null,
-      });
-    }
-  }, [session, view, deepDiveTab, selectedNode]);
-
   const handleSelectNode = useCallback(
     (nodeId) => {
-      setSelectedNodeId(nodeId);
-      setInvError(null);
-      if (!session || !nodeId || nodeId === ROOT_NODE_ID) return;
-      const node = session.tree?.nodes?.find((n) => n.id === nodeId);
-      if (node && deepDiveTab === "investigate") {
-        runInvestigation(node.name, activeMode === "verify" ? "explain" : activeMode, false);
-      }
+      navigateTo({ selectedNodeId: nodeId });
     },
-    [session, deepDiveTab, activeMode, runInvestigation]
+    [navigateTo]
   );
 
   const handleSwitchDeepDiveTab = useCallback(
     (nextTab) => {
-      setDeepDiveTab(nextTab);
-      if (nextTab === "investigate" && selectedNode) {
-        runInvestigation(
-          selectedNode.name,
-          activeMode === "verify" ? "explain" : activeMode,
-          false
-        );
-      }
+      navigateTo({ view: "deepdive", deepDiveTab: nextTab });
     },
-    [selectedNode, activeMode, runInvestigation]
+    [navigateTo]
   );
 
   const handleSelectMode = useCallback(
     (mode) => {
-      if (mode === "verify") return;
-      setActiveMode(mode);
-      setInvError(null);
-      if (selectedNode) {
-        runInvestigation(selectedNode.name, mode, false);
-      }
+      navigateTo({
+        view: "deepdive",
+        deepDiveTab: "investigate",
+        activeMode: mode,
+      });
     },
-    [selectedNode, runInvestigation]
+    [navigateTo]
+  );
+
+  const handleSaveVerification = useCallback(
+    async (pkgName, status, notes = "") => {
+      if (!session || !pkgName) return;
+      await verifyPackage({
+        session_id: session.session_id,
+        package: pkgName,
+        status,
+        notes,
+      });
+      const safe = ["not_reachable", "mitigated", "false_positive"].includes(status);
+      setVerifications((prev) => ({
+        ...prev,
+        [pkgName]: safe ? "verified_safe" : status,
+      }));
+      appendTrail({
+        mode: "verify",
+        package: pkgName,
+        nodeId: session.tree?.nodes?.find((n) => n.name === pkgName)?.id || null,
+        summary: `Verified ${pkgName}: ${status}${notes ? ` (${notes})` : ""}`,
+      });
+    },
+    [session, appendTrail]
   );
 
   const handleOpenFinding = useCallback(
@@ -425,21 +582,25 @@ export default function App() {
           (n) => n.name.toLowerCase() === String(finding.package).toLowerCase()
         ) || null;
       const targetId = node ? node.id : pickInitialNodeId(session);
-      setSelectedNodeId(targetId);
-      setActiveMode("explain");
-      setDeepDiveTab("package");
-      setView("deepdive");
+      navigateTo({
+        view: "deepdive",
+        deepDiveTab: "package",
+        selectedNodeId: targetId,
+        activeMode: "explain",
+      });
     },
-    [session]
+    [session, navigateTo]
   );
 
   const handleOpenTopology = useCallback(() => {
     if (!session) return;
     const targetId = selectedNodeId || pickInitialNodeId(session);
-    setSelectedNodeId(targetId);
-    setDeepDiveTab("graph");
-    setView("deepdive");
-  }, [session, selectedNodeId]);
+    navigateTo({
+      view: "deepdive",
+      deepDiveTab: "graph",
+      selectedNodeId: targetId,
+    });
+  }, [session, selectedNodeId, navigateTo]);
 
   const handleOpenDossier = useCallback(async () => {
     if (!session) return;
@@ -471,20 +632,26 @@ export default function App() {
 
   const handleSelectTrailEntry = useCallback(
     (entry) => {
-      if (entry.nodeId) setSelectedNodeId(entry.nodeId);
-      if (entry.mode === "explain" || entry.mode === "challenge") {
-        setActiveMode(entry.mode);
+      const patch = {};
+      if (entry.nodeId) patch.selectedNodeId = entry.nodeId;
+      if (entry.mode === "explain" || entry.mode === "challenge" || entry.mode === "verify") {
+        patch.view = "deepdive";
+        patch.deepDiveTab = "investigate";
+        patch.activeMode = entry.mode;
       }
+      navigateTo(patch);
     },
-    []
+    [navigateTo]
   );
 
-  if (!session) {
+  if (!session || view === "upload") {
     return (
       <ManifestUploadView
         onUploadFile={handleUploadFile}
         onLoadSessionId={handleLoadSessionId}
         recentSessions={recentSessions}
+        hasSession={Boolean(session)}
+        onBackToFindings={() => navigateTo({ view: "dashboard" })}
         scanning={scanning}
         error={scanError}
       />
@@ -492,17 +659,13 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#131928] text-[15px] text-[#F1F5F9]">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#131928] text-[15px] text-[#F1F5F9]">
       {/* Consistent Top Header */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#384152] bg-[#1E2837] px-5">
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#384152] bg-[#1E2837] px-5 print:hidden">
         <div className="flex min-w-0 items-center gap-4">
           <button
             type="button"
-            onClick={() => {
-              setSession(null);
-              setSelectedNodeId(null);
-              writeRouteToLocation({ sessionId: null });
-            }}
+            onClick={() => navigateTo({ view: "upload" })}
             className="shrink-0 text-left focus:outline-none"
             title="Upload another manifest"
           >
@@ -523,48 +686,12 @@ export default function App() {
           {view === "deepdive" && (
             <button
               type="button"
-              onClick={() => setView("dashboard")}
+              onClick={() => navigateTo({ view: "dashboard" })}
               className="rounded border border-[#384152] bg-[#131928] px-3 py-1.5 text-[13px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#2A3547]"
             >
               Back to findings
             </button>
           )}
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setSessionLookupOpen((v) => !v)}
-              className="rounded border border-[#384152] bg-[#131928] px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:bg-[#2A3547] hover:text-[#F1F5F9]"
-            >
-              Load session
-            </button>
-            {sessionLookupOpen && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (sessionLookupValue.trim()) {
-                    handleLoadSessionId(sessionLookupValue.trim());
-                  }
-                }}
-                className="absolute right-0 top-full z-30 mt-1.5 flex w-64 gap-1.5 rounded border border-[#384152] bg-[#1E2837] p-2"
-              >
-                <input
-                  type="text"
-                  value={sessionLookupValue}
-                  onChange={(e) => setSessionLookupValue(e.target.value)}
-                  placeholder="Session ID..."
-                  autoFocus
-                  className="min-w-0 flex-1 rounded border border-[#384152] bg-[#131928] px-2.5 py-1 font-mono text-[13px] text-[#F1F5F9] placeholder-[#9AA7BD] focus:border-[#FF6B2C] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded bg-[#FF6B2C] px-3 py-1 text-[13px] font-semibold text-[#131928] hover:bg-[#FF8A57]"
-                >
-                  Go
-                </button>
-              </form>
-            )}
-          </div>
 
           <input
             ref={fileInputRef}
@@ -598,21 +725,24 @@ export default function App() {
       </header>
 
       {view === "dashboard" ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto print:hidden">
           <div className="flex-1">
             <FindingsDashboard
               session={session}
+              onBackToUpload={() => navigateTo({ view: "upload" })}
               onOpenFinding={handleOpenFinding}
               onOpenTopology={handleOpenTopology}
             />
           </div>
           <footer className="mx-auto flex w-full max-w-[960px] items-center justify-between border-t border-[#384152] px-6 py-4 text-[12px] text-[#9AA7BD]">
-            <span>Session {session.session_id}</span>
+            <span>
+              {session.filename} · {session.ecosystem}
+            </span>
             {IS_MOCK_MODE && <span className="text-[12px] text-[#9AA7BD]">Demo data</span>}
           </footer>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden print:hidden">
           {/* Sub-header Bar: Segmented View Control + Selected Package Chip */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#384152] bg-[#131928] px-5 py-2.5">
             <div className="inline-flex rounded border border-[#384152] bg-[#1E2837] p-0.5">
@@ -679,6 +809,7 @@ export default function App() {
                 onSelectNode={handleSelectNode}
                 verifications={verifications}
                 focusTrigger={graphFocusTrigger}
+                onBackToPackage={() => handleSwitchDeepDiveTab("package")}
                 onOpenInvestigate={() => handleSwitchDeepDiveTab("investigate")}
                 onOpenPackageDetails={() => handleSwitchDeepDiveTab("package")}
               />
@@ -696,6 +827,7 @@ export default function App() {
                   onChangeFilter={setPackageFilter}
                   search={packageSearch}
                   onChangeSearch={setPackageSearch}
+                  onBackToFindings={() => navigateTo({ view: "dashboard" })}
                   onViewInGraph={() => {
                     setGraphFocusTrigger((n) => n + 1);
                     handleSwitchDeepDiveTab("graph");
@@ -715,9 +847,11 @@ export default function App() {
                     activeMode={activeMode}
                     onSelectMode={handleSelectMode}
                     investigationCache={investigationCache}
-                    loadingKey={loadingInvKey}
-                    error={invError}
+                    loadingKeys={loadingInvKeys}
+                    errors={invErrors}
                     onRunInvestigation={runInvestigation}
+                    onSaveVerification={handleSaveVerification}
+                    verificationStatus={selectedNode ? verifications[selectedNode.name] : null}
                     onBackToGraph={() => handleSwitchDeepDiveTab("graph")}
                     onPackageDetails={() => handleSwitchDeepDiveTab("package")}
                   />
@@ -726,7 +860,7 @@ export default function App() {
                     session={session}
                     trail={trail}
                     investigatedPackagesCount={investigatedPackagesCount}
-                    isInvestigating={Boolean(loadingInvKey)}
+                    isInvestigating={Object.keys(loadingInvKeys).length > 0}
                     onSelectTrailEntry={handleSelectTrailEntry}
                   />
                 </div>
