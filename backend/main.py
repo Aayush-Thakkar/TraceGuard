@@ -88,12 +88,21 @@ class Finding(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class VerifyResponse(BaseModel):
+    session_id: str
+    package: str
+    status: str
+    notes: str
+    updated_at: str
+
+
 class SessionResponse(BaseModel):
     session_id: str
     filename: str
     ecosystem: str
     tree: DependencyTree
     findings: list[Finding]
+    verifications: list[VerifyResponse] = Field(default_factory=list)
 
 
 class InvestigateRequest(BaseModel):
@@ -145,14 +154,6 @@ class VerifyRequest(BaseModel):
         "needs_upgrade",
     ]
     notes: str = ""
-
-
-class VerifyResponse(BaseModel):
-    session_id: str
-    package: str
-    status: str
-    notes: str
-    updated_at: str
 
 
 class ReportResponse(BaseModel):

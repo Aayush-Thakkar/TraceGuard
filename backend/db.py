@@ -114,9 +114,25 @@ def get_session(session_id: str, db_path: Path | str | None = None) -> dict | No
             (session_id,),
         ).fetchall()
 
+        ver_rows = conn.execute(
+            "SELECT session_id, package, status, notes, updated_at FROM verifications WHERE session_id = ? ORDER BY updated_at ASC",
+            (session_id,),
+        ).fetchall()
+
     findings: list[dict] = []
     for pr in pkg_rows:
         findings.extend(json.loads(pr["findings_json"]))
+
+    verifications = [
+        {
+            "session_id": r["session_id"],
+            "package": r["package"],
+            "status": r["status"],
+            "notes": r["notes"],
+            "updated_at": r["updated_at"],
+        }
+        for r in ver_rows
+    ]
 
     return {
         "session_id": row["id"],
@@ -124,6 +140,7 @@ def get_session(session_id: str, db_path: Path | str | None = None) -> dict | No
         "ecosystem": row["ecosystem"],
         "tree": json.loads(row["tree_json"]),
         "findings": findings,
+        "verifications": verifications,
     }
 
 

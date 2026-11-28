@@ -199,6 +199,11 @@ class BackendTests(unittest.TestCase):
             )
             self.assertEqual(ver2.status_code, 200)
 
+            sess_after = client.get(f"/api/sessions/{sid}")
+            self.assertEqual(sess_after.status_code, 200)
+            self.assertEqual(len(sess_after.json()["verifications"]), 1)
+            self.assertEqual(sess_after.json()["verifications"][0]["status"], "not_reachable")
+
             rep = client.get(f"/api/report/{sid}")
             self.assertEqual(rep.status_code, 200)
             rep_data = rep.json()
