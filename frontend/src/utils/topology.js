@@ -1,6 +1,6 @@
 /**
- * Topology classification, severity bucketing, lineage tracing, and
- * deterministic DAG layout for TraceGuard dependency graphs.
+ * Topology classification, verification helpers, severity bucketing, lineage tracing,
+ * and deterministic DAG layout for TraceGuard dependency graphs.
  */
 
 export const ROOT_NODE_ID = "__manifest_root__";
@@ -26,8 +26,8 @@ export const STATUS_META = {
   },
   normal: {
     key: "normal",
-    label: "Normal",
-    color: "#4A5670",
+    label: "Outdated",
+    color: "#38BDF8",
     priority: 1,
   },
 };
@@ -36,8 +36,40 @@ export const SEVERITY_GROUPS = [
   { key: "critical", label: "Critical", color: "#EF4444" },
   { key: "high", label: "High", color: "#F59E0B" },
   { key: "medium", label: "Medium", color: "#EAB308" },
-  { key: "warning", label: "Warning", color: "#38BDF8" },
+  { key: "warning", label: "Low / Info", color: "#38BDF8" },
 ];
+
+export const VERIFICATION_LABELS = {
+  not_reachable: "Not reachable",
+  mitigated: "Mitigated",
+  false_positive: "False positive",
+  confirmed_reachable: "Confirmed reachable",
+  needs_upgrade: "Needs upgrade",
+};
+
+export function isSafeVerificationStatus(status) {
+  return status === "not_reachable" || status === "mitigated" || status === "false_positive";
+}
+
+export function getPackageVerification(verifications = {}, pkgName = "") {
+  if (!pkgName || !verifications) return null;
+  const exact = verifications[pkgName];
+  if (exact) return exact;
+  const lower = String(pkgName).toLowerCase();
+  return verifications[lower] || null;
+}
+
+export function getVerificationDecision(entry) {
+  if (!entry) return null;
+  if (typeof entry === "string") return entry;
+  return entry.decision || (isSafeVerificationStatus(entry.status) ? "verified_safe" : entry.status);
+}
+
+export function getVerificationLabel(entry) {
+  if (!entry) return null;
+  const raw = typeof entry === "string" ? entry : entry.status;
+  return VERIFICATION_LABELS[raw] || (raw === "verified_safe" ? "Verified safe" : raw);
+}
 
 export function normalizeType(rawType) {
   return String(rawType || "").trim().toUpperCase();
@@ -68,11 +100,12 @@ export function getSeverityBucket(finding) {
  * Classifies a package node into:
  * - vulnerable (#EF4444)
  * - typosquat (#F59E0B)
- * - verified (#22C55E) when explicitly verified or unflagged
- * - normal (#4A5670) for outdated/other non-critical findings
+ * - verified (#22C55E) when explicitly verified safe or unflagged
+ * - normal (#38BDF8) for outdated/other non-critical findings
  */
-export function classifyPackageStatus(findings = [], verificationDecision = null) {
-  if (verificationDecision === "verified_safe") {
+export function classifyPackageStatus(findings = [], verificationEntry = null) {
+  const decision = getVerificationDecision(verificationEntry);
+  if (decision === "verified_safe") {
     return STATUS_META.verified;
   }
 
@@ -87,6 +120,9 @@ export function classifyPackageStatus(findings = [], verificationDecision = null
 
   if (hasCve) return STATUS_META.vulnerable;
   if (hasTyposquat) return STATUS_META.typosquat;
+  if (decision === "confirmed_reachable" || decision === "needs_upgrade") {
+    return STATUS_META.vulnerable;
+  }
   if (findings.length === 0) return STATUS_META.verified;
   return STATUS_META.normal;
 }
@@ -284,11 +320,11 @@ export function buildTopologyGraph({
     list.sort((a, b) => {
       const sa = classifyPackageStatus(
         findingsByPkg.get(String(a.name).toLowerCase()) || [],
-        verifications[a.name]
+        getPackageVerification(verifications, a.name)
       ).priority;
       const sb = classifyPackageStatus(
         findingsByPkg.get(String(b.name).toLowerCase()) || [],
-        verifications[b.name]
+        getPackageVerification(verifications, b.name)
       ).priority;
       if (sb !== sa) return sb - sa;
       if (Boolean(b.direct) !== Boolean(a.direct)) return b.direct ? 1 : -1;
@@ -368,8 +404,9 @@ export function buildTopologyGraph({
     },
     ...visibleNodes.map((n) => {
       const pkgFindings = findingsByPkg.get(String(n.name).toLowerCase()) || [];
-      const verificationDecision = verifications[n.name] || null;
-      const status = classifyPackageStatus(pkgFindings, verificationDecision);
+      const verification = getPackageVerification(verifications, n.name);
+      const verificationDecision = getVerificationDecision(verification);
+      const status = classifyPackageStatus(pkgFindings, verification);
       const severity = getHighestSeverity(pkgFindings);
       const hasUnreachableOnly =
         pkgFindings.length > 0 && pkgFindings.every((f) => f.reachable === false);
@@ -383,6 +420,7 @@ export function buildTopologyGraph({
           findings: pkgFindings,
           status,
           severity,
+          verification,
           verificationDecision,
           unreachableOnly: hasUnreachableOnly,
           selected: selectedNodeId === n.id,
@@ -397,10 +435,10 @@ export function buildTopologyGraph({
     const key = `${e.source}__${e.target}`;
     const isHighlighted = highlightedEdges.has(key);
     const strokeColor = isHighlighted
-      ? "#FF6B2C"
+      ? "#10B981"
       : e.virtual
-      ? "#384152"
-      : "#4A5670";
+      ? "#1E293B"
+      : "#334155";
 
     return {
       id: `edge_${key}`,
@@ -410,7 +448,7 @@ export function buildTopologyGraph({
       animated: false,
       style: {
         stroke: strokeColor,
-        strokeWidth: isHighlighted ? 2 : 1.25,
+        strokeWidth: isHighlighted ? 2.25 : 1.25,
         strokeDasharray: e.virtual ? "4 4" : undefined,
         opacity: hasSelection && !isHighlighted ? 0.25 : 1,
       },

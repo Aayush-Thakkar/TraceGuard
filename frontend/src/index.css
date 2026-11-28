@@ -3,48 +3,71 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
-    height: 100%;
-    background-color: #131928;
-    color: #f1f5f9;
+    min-height: 100%;
+    background-color: #070a10;
+    color: #f8fafc;
     font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
     font-size: 15px;
   }
+
+  :where(a:any-link, button, input, select, summary):focus-visible {
+    outline: 2px solid #22d3ee;
+    outline-offset: 2px;
+  }
 }
 
-/* Thin flat scrollbars */
+/* Prevent underlying page scroll chaining while native modal dialog is open */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(7, 10, 16, 0.82);
+  backdrop-filter: blur(4px);
+}
+
+/* Thin dark scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #131928;
+  background: #070a10;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #384152;
+  background: #1e293b;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #4a5670;
+  background: #334155;
 }
 
-/* React Flow flat dark theme overrides */
+/* React Flow dark theme overrides */
 .react-flow__controls {
   box-shadow: none !important;
-  border: 1px solid #384152 !important;
-  border-radius: 4px !important;
+  border: 1px solid #1e293b !important;
+  border-radius: 8px !important;
   overflow: hidden;
 }
 
 .react-flow__controls-button {
-  background-color: #1e2837 !important;
-  border-bottom: 1px solid #384152 !important;
-  color: #f1f5f9 !important;
-  fill: #f1f5f9 !important;
+  background-color: #0e1420 !important;
+  border-bottom: 1px solid #1e293b !important;
+  color: #f8fafc !important;
+  fill: #f8fafc !important;
   width: 30px !important;
   height: 30px !important;
 }
@@ -54,13 +77,13 @@
 }
 
 .react-flow__controls-button:hover {
-  background-color: #2a3547 !important;
+  background-color: #151d2e !important;
 }
 
 .react-flow__minimap {
-  background-color: #1e2837 !important;
-  border: 1px solid #384152 !important;
-  border-radius: 4px !important;
+  background-color: #0e1420 !important;
+  border: 1px solid #1e293b !important;
+  border-radius: 8px !important;
 }
 
 .react-flow__attribution {

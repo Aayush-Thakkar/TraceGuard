@@ -12,35 +12,39 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { buildTopologyGraph, ROOT_NODE_ID } from "../utils/topology";
+import {
+  buildTopologyGraph,
+  getVerificationLabel,
+  ROOT_NODE_ID,
+} from "../utils/topology";
 
 const ManifestRootNode = memo(function ManifestRootNode({ data }) {
   const { filename, ecosystem, totalPackages, findingsCount, selected, dimmed } = data;
   return (
     <div
-      className={`relative w-[210px] rounded border px-3.5 py-3 transition-opacity duration-150 ${
+      className={`relative w-[210px] rounded-lg border px-3.5 py-3 transition-opacity duration-150 ${
         selected
-          ? "border-[#FF6B2C] bg-[#2A3547]"
-          : "border-[#4A5670] bg-[#1E2837] hover:bg-[#2A3547]"
+          ? "border-[#10B981] bg-[#151D2E]"
+          : "border-[#334155] bg-[#0E1420] hover:bg-[#151D2E]"
       } ${dimmed ? "opacity-35" : "opacity-100"}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] font-medium text-[#9AA7BD]">Manifest</span>
-        <span className="rounded border border-[#384152] bg-[#131928] px-2 py-0.5 font-mono text-[12px] text-[#F1F5F9]">
+        <span className="text-[12px] font-medium text-[#94A3B8]">Manifest</span>
+        <span className="rounded border border-white/[0.1] bg-[#070A10] px-2 py-0.5 font-mono text-[11px] text-[#F8FAFC]">
           {ecosystem}
         </span>
       </div>
 
       <div
-        className="mt-1.5 truncate font-mono text-[14px] font-medium text-[#F1F5F9]"
+        className="mt-1.5 truncate font-mono text-[14px] font-semibold text-[#F8FAFC]"
         title={filename}
       >
         {filename}
       </div>
 
-      <div className="mt-2 flex items-center justify-between border-t border-[#384152] pt-2 text-[12px] text-[#9AA7BD]">
+      <div className="mt-2 flex items-center justify-between border-t border-white/[0.08] pt-2 text-[12px] text-[#94A3B8]">
         <span>{totalPackages} pkgs</span>
-        <span className={findingsCount > 0 ? "text-[#F59E0B]" : "text-[#22C55E]"}>
+        <span className={findingsCount > 0 ? "text-[#F59E0B]" : "text-[#4ADE80]"}>
           {findingsCount} findings
         </span>
       </div>
@@ -48,7 +52,7 @@ const ManifestRootNode = memo(function ManifestRootNode({ data }) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2 !w-2 !rounded-full !border !border-[#4A5670] !bg-[#131928]"
+        className="!h-2 !w-2 !rounded-full !border !border-[#475569] !bg-[#070A10]"
       />
     </div>
   );
@@ -62,6 +66,7 @@ const PackageNode = memo(function PackageNode({ data }) {
     findings,
     status,
     severity,
+    verification,
     verificationDecision,
     unreachableOnly,
     selected,
@@ -71,16 +76,18 @@ const PackageNode = memo(function PackageNode({ data }) {
   const isFlagged = findings && findings.length > 0;
   const isVerifiedOverride = verificationDecision === "verified_safe";
   const borderColor = selected
-    ? "#FF6B2C"
+    ? "#10B981"
     : isFlagged && !isVerifiedOverride
     ? status.color
     : status.key === "verified"
     ? "#22C55E"
-    : "#4A5670";
+    : "#334155";
 
   let badgeText = status.label;
   if (isVerifiedOverride) {
-    badgeText = "Verified";
+    badgeText = `✓ ${getVerificationLabel(verification) || "Verified"}`;
+  } else if (verification) {
+    badgeText = getVerificationLabel(verification) || status.label;
   } else if (status.key === "vulnerable") {
     badgeText = unreachableOnly ? "Not reachable" : `CVE · ${severity || "HIGH"}`;
   } else if (status.key === "typosquat") {
@@ -88,28 +95,28 @@ const PackageNode = memo(function PackageNode({ data }) {
   } else if (isFlagged) {
     badgeText = "Outdated";
   } else {
-    badgeText = "Verified";
+    badgeText = "Clean";
   }
 
   return (
     <div
       style={{
         borderColor,
-        backgroundColor: selected ? "#2A3547" : "#1E2837",
+        backgroundColor: selected ? "#151D2E" : "#0E1420",
       }}
-      className={`relative w-[236px] rounded border px-3.5 py-3 transition-opacity duration-150 ${
+      className={`relative w-[236px] rounded-lg border px-3.5 py-3 transition-opacity duration-150 ${
         unreachableOnly && !isVerifiedOverride ? "border-dashed" : ""
       } ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
       <span
         style={{ backgroundColor: status.color }}
-        className="pointer-events-none absolute bottom-0 left-0 top-0 w-[3px] rounded-l"
+        className="pointer-events-none absolute bottom-0 left-0 top-0 w-[3px] rounded-l-lg"
       />
 
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2 !w-2 !rounded-full !border !border-[#4A5670] !bg-[#131928]"
+        className="!h-2 !w-2 !rounded-full !border !border-[#475569] !bg-[#070A10]"
       />
 
       <div className="flex items-center justify-between gap-2 pl-1">
@@ -119,27 +126,27 @@ const PackageNode = memo(function PackageNode({ data }) {
             className="h-2.5 w-2.5 shrink-0 rounded-full"
           />
           <span
-            className="truncate text-[15px] font-medium text-[#F1F5F9]"
+            className="truncate text-[14px] font-semibold text-[#F8FAFC]"
             title={name}
           >
             {name}
           </span>
         </div>
-        <span className="shrink-0 rounded border border-[#384152] bg-[#131928] px-1.5 py-0.5 text-[12px] text-[#9AA7BD]">
+        <span className="shrink-0 rounded border border-white/[0.08] bg-[#070A10] px-1.5 py-0.5 text-[11px] text-[#94A3B8]">
           {direct ? "Direct" : "Trans"}
         </span>
       </div>
 
-      <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#384152] pl-1 pt-2">
-        <span className="truncate font-mono text-[12px] text-[#9AA7BD]" title={version}>
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.08] pl-1 pt-2">
+        <span className="truncate font-mono text-[12px] text-[#94A3B8]" title={version}>
           {version}
         </span>
         <span
           style={{
-            color: status.color === "#4A5670" ? "#9AA7BD" : status.color,
+            color: status.color === "#475569" ? "#94A3B8" : status.color,
             borderColor: `${status.color}55`,
           }}
-          className="shrink-0 rounded border bg-[#131928] px-2 py-0.5 text-[12px] font-medium"
+          className="shrink-0 rounded border bg-[#070A10] px-2 py-0.5 text-[11px] font-semibold"
         >
           {badgeText}
         </span>
@@ -148,7 +155,7 @@ const PackageNode = memo(function PackageNode({ data }) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2 !w-2 !rounded-full !border !border-[#4A5670] !bg-[#131928]"
+        className="!h-2 !w-2 !rounded-full !border !border-[#475569] !bg-[#070A10]"
       />
     </div>
   );
@@ -214,7 +221,6 @@ function TopologyCanvasInner({
     }
   }, [session?.session_id, riskOnly]);
 
-  // Focus selected node when triggered explicitly from Package view ("View in graph")
   useEffect(() => {
     if (!focusTrigger || !selectedNodeId) return;
     const t = setTimeout(() => {
@@ -234,24 +240,24 @@ function TopologyCanvasInner({
   }, [computed.nodes, selectedNodeId]);
 
   const minimapNodeColor = (node) => {
-    if (node.id === ROOT_NODE_ID) return "#4A5670";
-    return node.data?.status?.color || "#4A5670";
+    if (node.id === ROOT_NODE_ID) return "#475569";
+    return node.data?.status?.color || "#475569";
   };
 
   return (
-    <div className="relative h-full w-full bg-[#131928]">
-      {/* Top-Left Back Navigation + Small Legend */}
+    <div className="relative h-full w-full bg-[#070A10]">
+      {/* Top-Left Back Navigation + Legend */}
       <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-2">
         {onBackToPackage && (
           <button
             type="button"
             onClick={onBackToPackage}
-            className="inline-flex items-center gap-1.5 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[13px] font-medium text-[#9AA7BD] transition-colors hover:border-[#4A5670] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#0E1420] px-3 py-1.5 text-[13px] font-medium text-[#94A3B8] transition-colors hover:border-white/20 hover:bg-[#151D2E] hover:text-[#F8FAFC]"
           >
             ← Back to package
           </button>
         )}
-        <div className="pointer-events-none flex flex-wrap items-center gap-3 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[12px] text-[#9AA7BD]">
+        <div className="pointer-events-none flex flex-wrap items-center gap-3 rounded-lg border border-white/[0.08] bg-[#0E1420]/95 px-3 py-1.5 text-[12px] text-[#94A3B8]">
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-[#EF4444]" />
             Vulnerable
@@ -262,25 +268,25 @@ function TopologyCanvasInner({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-[#22C55E]" />
-            Verified
+            Verified / Clean
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#4A5670]" />
-            Normal
+            <span className="h-2.5 w-2.5 rounded-full bg-[#38BDF8]" />
+            Outdated
           </span>
         </div>
       </div>
 
-      {/* Canvas Toolbar + Floating Selected Package Card at Top-Right */}
+      {/* Canvas Toolbar + Floating Selected Package Card */}
       <div className="absolute right-3 top-3 z-10 flex flex-col items-end gap-2.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setRiskOnly((v) => !v)}
-            className={`rounded border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+            className={`rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
               riskOnly
-                ? "border-[#FF6B2C] bg-[#FF6B2C] font-semibold text-[#131928]"
-                : "border-[#384152] bg-[#1E2837] text-[#9AA7BD] hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+                ? "border-[#10B981] bg-[#10B981] font-semibold text-[#04100B]"
+                : "border-white/[0.1] bg-[#0E1420] text-[#94A3B8] hover:bg-[#151D2E] hover:text-[#F8FAFC]"
             }`}
           >
             {riskOnly ? "Risk paths" : "All nodes"}
@@ -288,32 +294,32 @@ function TopologyCanvasInner({
           <button
             type="button"
             onClick={() => fitView({ padding: 0.18, duration: 240 })}
-            className="rounded border border-[#384152] bg-[#1E2837] px-2.5 py-1.5 text-[12px] font-medium text-[#9AA7BD] transition-colors hover:bg-[#2A3547] hover:text-[#F1F5F9]"
+            className="rounded-lg border border-white/[0.1] bg-[#0E1420] px-2.5 py-1.5 text-[12px] font-medium text-[#94A3B8] transition-colors hover:bg-[#151D2E] hover:text-[#F8FAFC]"
           >
             Fit view
           </button>
         </div>
 
         {selectedPackageNode && (
-          <div className="w-[272px] rounded border border-[#384152] bg-[#1E2837] p-3.5">
+          <div className="w-[272px] rounded-xl border border-white/[0.1] bg-[#0E1420] p-3.5 shadow-xl shadow-black/40">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="truncate text-[15px] font-medium text-[#F1F5F9]">
+                <div className="truncate text-[15px] font-semibold text-[#F8FAFC]">
                   {selectedPackageNode.data.name}
                 </div>
-                <div className="mt-0.5 font-mono text-[12px] text-[#9AA7BD]">
+                <div className="mt-0.5 font-mono text-[12px] text-[#94A3B8]">
                   {selectedPackageNode.data.version}
                 </div>
               </div>
               <span
                 style={{
                   color:
-                    selectedPackageNode.data.status.color === "#4A5670"
-                      ? "#9AA7BD"
+                    selectedPackageNode.data.status.color === "#475569"
+                      ? "#94A3B8"
                       : selectedPackageNode.data.status.color,
                   borderColor: `${selectedPackageNode.data.status.color}55`,
                 }}
-                className="shrink-0 rounded border bg-[#131928] px-2 py-0.5 text-[12px] font-medium"
+                className="shrink-0 rounded border bg-[#070A10] px-2 py-0.5 text-[11px] font-semibold"
               >
                 {selectedPackageNode.data.status.label}
               </span>
@@ -323,14 +329,14 @@ function TopologyCanvasInner({
               <button
                 type="button"
                 onClick={onOpenInvestigate}
-                className="flex-1 rounded bg-[#FF6B2C] px-2.5 py-1.5 text-[13px] font-semibold text-[#131928] transition-colors hover:bg-[#FF8A57]"
+                className="flex-1 rounded-lg bg-[#10B981] px-2.5 py-1.5 text-[13px] font-semibold text-[#04100B] transition-colors hover:bg-[#34D399]"
               >
                 Investigate
               </button>
               <button
                 type="button"
                 onClick={onOpenPackageDetails}
-                className="flex-1 rounded border border-[#384152] bg-[#131928] px-2.5 py-1.5 text-[13px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#2A3547]"
+                className="flex-1 rounded-lg border border-white/[0.1] bg-[#070A10] px-2.5 py-1.5 text-[13px] font-medium text-[#F8FAFC] transition-colors hover:bg-[#151D2E]"
               >
                 Package details
               </button>
@@ -351,11 +357,11 @@ function TopologyCanvasInner({
         maxZoom={1.8}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant="dots" gap={24} size={1} color="#384152" />
+        <Background variant="dots" gap={24} size={1} color="#1E293B" />
         <Controls showInteractive={false} />
         <MiniMap
           nodeColor={minimapNodeColor}
-          maskColor="rgba(19, 25, 40, 0.72)"
+          maskColor="rgba(7, 10, 16, 0.72)"
           pannable
           zoomable
         />

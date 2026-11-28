@@ -3,7 +3,6 @@ import {
   getReport,
   getSession,
   investigatePackage,
-  IS_MOCK_MODE,
   listSessions,
   scanManifest,
   verifyPackage,
@@ -18,7 +17,9 @@ import { PackageInspector } from "./components/PackageInspector";
 import { TopologyGraph } from "./components/TopologyGraph";
 import {
   classifyPackageStatus,
+  getPackageVerification,
   groupFindingsByPackage,
+  isSafeVerificationStatus,
   ROOT_NODE_ID,
 } from "./utils/topology";
 
@@ -40,6 +41,22 @@ function nowStamp() {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+function buildVerificationMap(list = []) {
+  const map = {};
+  for (const item of list) {
+    if (!item?.package) continue;
+    const key = String(item.package).toLowerCase();
+    map[key] = {
+      package: item.package,
+      status: item.status,
+      decision: isSafeVerificationStatus(item.status) ? "verified_safe" : item.status,
+      notes: item.notes || "",
+      updated_at: item.updated_at || "",
+    };
+  }
+  return map;
 }
 
 function parseRouteFromLocation() {
@@ -146,7 +163,6 @@ export default function App() {
   const [activeMode, setActiveMode] = useState("explain");
   const [graphFocusTrigger, setGraphFocusTrigger] = useState(0);
 
-  // Shared Package view filters
   const [packageFilter, setPackageFilter] = useState("All");
   const [packageSearch, setPackageSearch] = useState("");
 
@@ -335,6 +351,7 @@ export default function App() {
     (sess, originLabel = "scan", routeOverrides = {}) => {
       sessionRef.current = sess;
       setSession(sess);
+      setVerifications(buildVerificationMap(sess.verifications || []));
       setScanError(null);
       setInvErrors({});
       setDossierReport(null);
@@ -504,26 +521,22 @@ export default function App() {
     };
   }, [handleLoadSessionId, triggerStepInvestigations]);
 
-  useEffect(() => {
-    if (!dossierOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") setDossierOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dossierOpen]);
-
   const selectedNode = useMemo(() => {
     if (!session || !selectedNodeId || selectedNodeId === ROOT_NODE_ID) return null;
     return session.tree?.nodes?.find((n) => n.id === selectedNodeId) || null;
   }, [session, selectedNodeId]);
 
+  const selectedVerification = useMemo(() => {
+    if (!selectedNode) return null;
+    return getPackageVerification(verifications, selectedNode.name);
+  }, [selectedNode, verifications]);
+
   const selectedStatus = useMemo(() => {
     if (!session || !selectedNode) return null;
     const findingsByPkg = groupFindingsByPackage(session.findings || []);
     const pkgFindings = findingsByPkg.get(String(selectedNode.name).toLowerCase()) || [];
-    return classifyPackageStatus(pkgFindings, verifications[selectedNode.name]);
-  }, [session, selectedNode, verifications]);
+    return classifyPackageStatus(pkgFindings, selectedVerification);
+  }, [session, selectedNode, selectedVerification]);
 
   const handleSelectNode = useCallback(
     (nodeId) => {
@@ -553,17 +566,25 @@ export default function App() {
   const handleSaveVerification = useCallback(
     async (pkgName, status, notes = "") => {
       if (!session || !pkgName) return;
-      await verifyPackage({
+      const res = await verifyPackage({
         session_id: session.session_id,
         package: pkgName,
         status,
         notes,
       });
-      const safe = ["not_reachable", "mitigated", "false_positive"].includes(status);
+      const safe = isSafeVerificationStatus(status);
+      const key = String(pkgName).toLowerCase();
       setVerifications((prev) => ({
         ...prev,
-        [pkgName]: safe ? "verified_safe" : status,
+        [key]: {
+          package: pkgName,
+          status,
+          decision: safe ? "verified_safe" : status,
+          notes,
+          updated_at: res?.updated_at || new Date().toISOString(),
+        },
       }));
+      setDossierReport(null);
       appendTrail({
         mode: "verify",
         package: pkgName,
@@ -574,12 +595,12 @@ export default function App() {
     [session, appendTrail]
   );
 
-  const handleOpenFinding = useCallback(
-    (finding) => {
-      if (!session) return;
+  const handleOpenPackageByName = useCallback(
+    (pkgName) => {
+      if (!session || !pkgName) return;
       const node =
         session.tree?.nodes?.find(
-          (n) => n.name.toLowerCase() === String(finding.package).toLowerCase()
+          (n) => n.name.toLowerCase() === String(pkgName).toLowerCase()
         ) || null;
       const targetId = node ? node.id : pickInitialNodeId(session);
       navigateTo({
@@ -590,6 +611,13 @@ export default function App() {
       });
     },
     [session, navigateTo]
+  );
+
+  const handleOpenFinding = useCallback(
+    (finding) => {
+      handleOpenPackageByName(finding?.package);
+    },
+    [handleOpenPackageByName]
   );
 
   const handleOpenTopology = useCallback(() => {
@@ -659,24 +687,24 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#131928] text-[15px] text-[#F1F5F9]">
-      {/* Consistent Top Header */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#384152] bg-[#1E2837] px-5 print:hidden">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#070A10] text-[15px] text-[#F8FAFC]">
+      {/* Consistent Top Workspace Header */}
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#0E1420] px-5 print:hidden">
         <div className="flex min-w-0 items-center gap-4">
           <button
             type="button"
             onClick={() => navigateTo({ view: "upload" })}
             className="shrink-0 text-left focus:outline-none"
-            title="Upload another manifest"
+            title="Return to landing & scanner"
           >
             <BrandLockup size="header" />
           </button>
 
-          <div className="hidden h-5 w-px bg-[#384152] md:block" />
+          <div className="hidden h-5 w-px bg-white/[0.1] md:block" />
 
           <div className="hidden min-w-0 items-center gap-2 text-[13px] md:flex">
-            <span className="truncate font-mono text-[#F1F5F9]">{session.filename}</span>
-            <span className="rounded border border-[#384152] bg-[#131928] px-2 py-0.5 font-mono text-[12px] text-[#9AA7BD]">
+            <span className="truncate font-mono text-[#F8FAFC]">{session.filename}</span>
+            <span className="rounded border border-white/[0.1] bg-[#070A10] px-2 py-0.5 font-mono text-[11px] text-[#94A3B8]">
               {session.ecosystem}
             </span>
           </div>
@@ -687,7 +715,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTo({ view: "dashboard" })}
-              className="rounded border border-[#384152] bg-[#131928] px-3 py-1.5 text-[13px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#2A3547]"
+              className="rounded-lg border border-white/[0.1] bg-[#070A10] px-3 py-1.5 text-[13px] font-medium text-[#F8FAFC] transition-colors hover:bg-[#151D2E]"
             >
               Back to findings
             </button>
@@ -709,7 +737,7 @@ export default function App() {
             type="button"
             disabled={scanning}
             onClick={() => fileInputRef.current?.click()}
-            className="rounded border border-[#384152] bg-[#131928] px-3 py-1.5 text-[13px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#2A3547] disabled:opacity-50"
+            className="rounded-lg border border-white/[0.1] bg-[#070A10] px-3 py-1.5 text-[13px] font-medium text-[#F8FAFC] transition-colors hover:bg-[#151D2E] disabled:opacity-50"
           >
             {scanning ? "Scanning..." : "Upload manifest"}
           </button>
@@ -717,7 +745,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleOpenDossier}
-            className="rounded bg-[#FF6B2C] px-3.5 py-1.5 text-[13px] font-semibold text-[#131928] transition-colors hover:bg-[#FF8A57]"
+            className="rounded-lg bg-[#10B981] px-3.5 py-1.5 text-[13px] font-semibold text-[#04100B] transition-colors hover:bg-[#34D399]"
           >
             Audit dossier
           </button>
@@ -726,26 +754,28 @@ export default function App() {
 
       {view === "dashboard" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto print:hidden">
-          <div className="flex-1">
+          <main className="flex-1">
             <FindingsDashboard
               session={session}
+              verifications={verifications}
               onBackToUpload={() => navigateTo({ view: "upload" })}
               onOpenFinding={handleOpenFinding}
+              onOpenPackageByName={handleOpenPackageByName}
               onOpenTopology={handleOpenTopology}
             />
-          </div>
-          <footer className="mx-auto flex w-full max-w-[960px] items-center justify-between border-t border-[#384152] px-6 py-4 text-[12px] text-[#9AA7BD]">
+          </main>
+          <footer className="mx-auto flex w-full max-w-5xl items-center justify-between border-t border-white/[0.08] px-6 py-4 text-[12px] text-[#94A3B8]">
             <span>
               {session.filename} · {session.ecosystem}
             </span>
-            {IS_MOCK_MODE && <span className="text-[12px] text-[#9AA7BD]">Demo data</span>}
+            <span>TraceGuard Security Audit</span>
           </footer>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden print:hidden">
-          {/* Sub-header Bar: Segmented View Control + Selected Package Chip */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#384152] bg-[#131928] px-5 py-2.5">
-            <div className="inline-flex rounded border border-[#384152] bg-[#1E2837] p-0.5">
+          {/* Sub-header Bar */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#070A10] px-5 py-2.5">
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0E1420] p-0.5">
               {DEEP_DIVE_TABS.map((tab) => {
                 const isActive = deepDiveTab === tab.id;
                 return (
@@ -753,10 +783,10 @@ export default function App() {
                     key={tab.id}
                     type="button"
                     onClick={() => handleSwitchDeepDiveTab(tab.id)}
-                    className={`rounded px-4 py-1.5 text-[13px] transition-colors ${
+                    className={`rounded-md px-4 py-1.5 text-[13px] transition-colors ${
                       isActive
-                        ? "bg-[#FF6B2C] font-semibold text-[#131928]"
-                        : "font-medium text-[#9AA7BD] hover:text-[#F1F5F9]"
+                        ? "bg-[#10B981] font-semibold text-[#04100B]"
+                        : "font-medium text-[#94A3B8] hover:text-[#F8FAFC]"
                     }`}
                   >
                     {tab.label}
@@ -765,36 +795,41 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex items-center gap-3 rounded border border-[#384152] bg-[#1E2837] px-3 py-1.5 text-[13px]">
+            <div className="flex items-center gap-3 rounded-lg border border-white/[0.08] bg-[#0E1420] px-3 py-1.5 text-[13px]">
               {selectedNode && selectedStatus ? (
                 <>
                   <span
                     style={{ backgroundColor: selectedStatus.color }}
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                   />
-                  <span className="max-w-[180px] truncate font-medium text-[#F1F5F9]">
+                  <span className="max-w-[180px] truncate font-medium text-[#F8FAFC]">
                     {selectedNode.name}
                   </span>
-                  <span className="font-mono text-[12px] text-[#9AA7BD]">
+                  <span className="font-mono text-[12px] text-[#94A3B8]">
                     {selectedNode.version}
                   </span>
+                  {selectedVerification && (
+                    <span className="rounded bg-[#22C55E]/15 px-1.5 py-0.5 text-[11px] font-semibold text-[#4ADE80]">
+                      ✓ Verified
+                    </span>
+                  )}
                 </>
               ) : (
-                <span className="text-[#9AA7BD]">No package selected</span>
+                <span className="text-[#94A3B8]">No package selected</span>
               )}
               <button
                 type="button"
                 onClick={() => handleSwitchDeepDiveTab("package")}
-                className="border-l border-[#384152] pl-3 text-[12px] font-medium text-[#FF6B2C] hover:text-[#FF8A57]"
+                className="border-l border-white/[0.1] pl-3 text-[12px] font-medium text-[#34D399] hover:text-[#6EE7B7]"
               >
                 Change
               </button>
             </div>
           </div>
 
-          {/* Three Separate Views Container (Graph stays mounted to preserve viewport) */}
+          {/* Three Views Container (Graph stays mounted to preserve viewport) */}
           <div className="relative min-h-0 flex-1 overflow-hidden">
-            {/* VIEW 2: GRAPH (always mounted so pan/zoom viewport persists) */}
+            {/* VIEW 2: GRAPH */}
             <div
               aria-hidden={deepDiveTab !== "graph"}
               className={
@@ -851,9 +886,10 @@ export default function App() {
                     errors={invErrors}
                     onRunInvestigation={runInvestigation}
                     onSaveVerification={handleSaveVerification}
-                    verificationStatus={selectedNode ? verifications[selectedNode.name] : null}
+                    verification={selectedVerification}
                     onBackToGraph={() => handleSwitchDeepDiveTab("graph")}
                     onPackageDetails={() => handleSwitchDeepDiveTab("package")}
+                    onBackToFindings={() => navigateTo({ view: "dashboard" })}
                   />
 
                   <EvidenceTrailBar

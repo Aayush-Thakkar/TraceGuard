@@ -341,13 +341,23 @@ export async function listSessions() {
 
 export async function verifyPackage({ session_id, package: pkg, status, notes = "" }) {
   if (IS_MOCK_MODE) {
-    return {
+    const record = {
       session_id,
       package: pkg,
       status,
       notes,
       updated_at: new Date().toISOString(),
     };
+    const store = loadMockStore();
+    const sess = store[session_id];
+    if (sess) {
+      const existing = (sess.verifications || []).filter(
+        (v) => v.package.toLowerCase() !== String(pkg).toLowerCase()
+      );
+      sess.verifications = [...existing, record];
+      saveMockSession(sess);
+    }
+    return record;
   }
   return jsonOrThrow(
     await fetch(`${BASE}/verify`, {
@@ -362,15 +372,16 @@ export async function getReport(sessionId) {
   if (IS_MOCK_MODE) {
     const session = await getSession(sessionId);
     const findings = session.findings || [];
+    const verifications = session.verifications || [];
     return {
       session_id: sessionId,
       generated_at: new Date().toISOString(),
       summary: `Scanned ${session.filename} (${session.ecosystem}): ${
         session.tree?.nodes?.length || 0
-      } packages, ${findings.length} findings.`,
+      } packages, ${findings.length} findings, ${verifications.length} verifications signed off.`,
       findings,
       investigations: [],
-      verifications: [],
+      verifications,
       recommendations:
         findings.length > 0
           ? findings.map(
