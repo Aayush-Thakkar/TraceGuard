@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("OFFLINE_MODE", "true")
 
@@ -165,6 +166,126 @@ class BackendTests(unittest.TestCase):
                 json={"session_id": "abc", "package": "requests", "mode": "bogus"},
             )
             self.assertEqual(bad_mode.status_code, 422)
+
+    def test_sessions_list_verify_and_markdown_report(self):
+        with TestClient(main.app) as client:
+            content = (DEMO_DIR / "outdated-python" / "requirements.txt").read_bytes()
+            scan = client.post("/api/scan", files={"file": ("requirements.txt", content, "text/plain")})
+            self.assertEqual(scan.status_code, 200)
+            sid = scan.json()["session_id"]
+
+            sessions = client.get("/api/sessions")
+            self.assertEqual(sessions.status_code, 200)
+            self.assertTrue(any(s["session_id"] == sid and s["filename"] == "requirements.txt" for s in sessions.json()))
+
+            client.post("/api/investigate", json={"session_id": sid, "package": "requests", "mode": "explain"})
+
+            ver = client.post(
+                "/api/verify",
+                json={
+                    "session_id": sid,
+                    "package": "requests",
+                    "status": "mitigated",
+                    "notes": "Verified no untrusted redirect proxies.",
+                },
+            )
+            self.assertEqual(ver.status_code, 200)
+            self.assertEqual(ver.json()["status"], "mitigated")
+
+            # Upsert updates existing verification without duplicating
+            ver2 = client.post(
+                "/api/verify",
+                json={"session_id": sid, "package": "requests", "status": "not_reachable", "notes": "Updated"},
+            )
+            self.assertEqual(ver2.status_code, 200)
+
+            rep = client.get(f"/api/report/{sid}")
+            self.assertEqual(rep.status_code, 200)
+            rep_data = rep.json()
+            self.assertEqual(len(rep_data["investigations"]), 1)
+            self.assertEqual(rep_data["investigations"][0]["package"], "requests")
+            self.assertEqual(len(rep_data["verifications"]), 1)
+            self.assertEqual(rep_data["verifications"][0]["status"], "not_reachable")
+
+            md_rep = client.get(f"/api/report/{sid}?format=markdown")
+            self.assertEqual(md_rep.status_code, 200)
+            self.assertIn("text/markdown", md_rep.headers["content-type"])
+            self.assertIn("# TraceGuard Audit Dossier", md_rep.text)
+            self.assertIn("## Investigations", md_rep.text)
+            self.assertIn("## Developer Verification Sign-Offs", md_rep.text)
+            self.assertIn("not_reachable", md_rep.text)
+
+    def test_resolve_pypi_tree_unpinned_and_transitive(self):
+        tree = {
+            "nodes": [{"id": "requests@unspecified", "name": "requests", "version": "unspecified", "direct": True, "dev": False}],
+            "edges": [],
+        }
+
+        def fake_http(url, payload=None, timeout=6.0):
+            if "/pypi/requests/" in url:
+                return {"info": {"version": "2.31.0", "requires_dist": ["urllib3 (<3,>=1.21.1)", "PySocks ; extra == 'socks'"]}}
+            if "/pypi/urllib3/" in url:
+                return {"info": {"version": "2.2.0", "requires_dist": []}}
+            return None
+
+        with patch.object(intelligence, "OFFLINE_MODE", False), patch.object(intelligence, "_http_json", side_effect=fake_http):
+            resolved = intelligence.resolve_pypi_tree(tree)
+
+        nodes = {n["name"]: n for n in resolved["nodes"]}
+        self.assertEqual(nodes["requests"]["version"], "2.31.0")
+        self.assertTrue(nodes["requests"]["direct"])
+        self.assertEqual(nodes["urllib3"]["version"], "2.2.0")
+        self.assertFalse(nodes["urllib3"]["direct"])
+        self.assertNotIn("PySocks", nodes)
+        self.assertIn({"source": "requests@2.31.0", "target": "urllib3@2.2.0"}, resolved["edges"])
+
+    def test_detect_typosquat_dynamic_list(self):
+        def fake_http(url, payload=None, timeout=6.0):
+            if url == intelligence.TOP_PYPI_URL:
+                return {"rows": [{"project": "gunicorn"}]}
+            return None
+
+        intelligence._POPULAR_CACHE.clear()
+        with patch.object(intelligence, "OFFLINE_MODE", False), patch.object(intelligence, "_http_json", side_effect=fake_http):
+            hit = intelligence.detect_typosquat("pypi", "gunicorrn")
+        intelligence._POPULAR_CACHE.clear()
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["suspected_target"], "gunicorn")
+
+    def test_challenge_quiz_and_metric_evaluator(self):
+        with TestClient(main.app) as client:
+            content = (DEMO_DIR / "outdated-python" / "requirements.txt").read_bytes()
+            scan = client.post("/api/scan", files={"file": ("requirements.txt", content, "text/plain")})
+            self.assertEqual(scan.status_code, 200)
+            sid = scan.json()["session_id"]
+
+            chal = client.post(
+                "/api/investigate",
+                json={"session_id": sid, "package": "requests", "mode": "challenge"},
+            )
+            self.assertEqual(chal.status_code, 200)
+            quiz = chal.json().get("challenge")
+            self.assertIsInstance(quiz, dict)
+            self.assertEqual(len(quiz["options"]), 4)
+            self.assertIn(quiz["correct_index"], (0, 1, 2, 3))
+            self.assertTrue(quiz["passage"] and quiz["question"] and quiz["explanation"])
+
+            # Benchmark evaluation compares TraceGuard vs naive SCA baseline
+            ev = client.get("/api/evaluate")
+            self.assertEqual(ev.status_code, 200)
+            ev_data = ev.json()
+            self.assertEqual(ev_data["false_positives"], [])
+            self.assertGreater(ev_data["traceguard"]["f1"], ev_data["baseline_competitor"]["f1"])
+            self.assertGreater(ev_data["comparison"]["fpr_reduction"], 0)
+
+            # Live session evaluation incorporates developer verification sign-offs
+            client.post(
+                "/api/verify",
+                json={"session_id": sid, "package": "requests", "status": "false_positive", "notes": "Not called"},
+            )
+            sev = client.get(f"/api/evaluate?session_id={sid}")
+            self.assertEqual(sev.status_code, 200)
+            self.assertEqual(len(sev.json()["verified_false_positives"]), 1)
 
 
 if __name__ == "__main__":

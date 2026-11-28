@@ -57,7 +57,10 @@ HTTP_TIMEOUT = float(os.getenv("TRACEGUARD_HTTP_TIMEOUT", "6.0"))
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/{vuln_id}"
 PYPI_URL = "https://pypi.org/pypi/{pkg}/json"
+PYPI_VER_URL = "https://pypi.org/pypi/{pkg}/{ver}/json"
 NPM_URL = "https://registry.npmjs.org/{pkg}"
+TOP_PYPI_URL = "https://hugovk.github.io/top-pypi-packages/top-pypi-packages-30-days.min.json"
+TOP_NPM_URL = "https://registry.npmjs.org/-/v1/search?text=popularity&size=250"
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
@@ -402,8 +405,115 @@ def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[tuple[s
 
 
 # ---------------------------------------------------------------------------
-# Stage 2B: PyPI & npm Registry Metadata Client
+# Stage 2B: PyPI & npm Registry Metadata + Transitive Resolution
 # ---------------------------------------------------------------------------
+
+def _norm_pypi_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def _fetch_pypi_package_json(pkg_name: str, version: str = "") -> dict[str, Any] | None:
+    clean_ver = _clean_version(version)
+    if clean_ver:
+        data = _http_json(
+            PYPI_VER_URL.format(pkg=urllib.parse.quote(pkg_name), ver=urllib.parse.quote(clean_ver)),
+            timeout=4.0,
+        )
+        if data and "info" in data:
+            return data
+    return _http_json(PYPI_URL.format(pkg=urllib.parse.quote(pkg_name)), timeout=4.0)
+
+
+def _parse_requires_dist(requires_dist: list[str] | None) -> list[tuple[str, str]]:
+    """Extracts (name, pinned_version_or_unspecified) from PEP 508 requires_dist."""
+    deps: list[tuple[str, str]] = []
+    for raw in requires_dist or []:
+        req_part, *marker = raw.split(";", 1)
+        if marker and re.search(r"\bextra\s*==", marker[0]):
+            continue
+        name_m = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", req_part)
+        if not name_m:
+            continue
+        ver_m = re.search(r"==\s*([A-Za-z0-9._-]+)", req_part)
+        deps.append((name_m.group(1), ver_m.group(1) if ver_m else "unspecified"))
+    return deps
+
+
+def resolve_pypi_tree(tree: dict[str, Any], max_depth: int = 2, max_nodes: int = 60) -> dict[str, Any]:
+    """Resolves unpinned PyPI versions and expands transitive dependencies via PyPI requires_dist."""
+    if OFFLINE_MODE:
+        return tree
+
+    nodes_by_key: dict[str, dict[str, Any]] = {}
+    frontier: list[str] = []
+    for raw in tree.get("nodes") or []:
+        node = dict(raw)
+        key = _norm_pypi_name(node["name"])
+        if key not in nodes_by_key:
+            nodes_by_key[key] = node
+            frontier.append(key)
+
+    edge_keys: list[tuple[str, str]] = []
+    seen_edge_keys: set[tuple[str, str]] = set()
+
+    for depth in range(max_depth + 1):
+        if not frontier:
+            break
+        fetched: dict[str, dict[str, Any] | None] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {
+                pool.submit(
+                    _fetch_pypi_package_json,
+                    nodes_by_key[k]["name"],
+                    nodes_by_key[k].get("version", ""),
+                ): k
+                for k in frontier
+            }
+            for fut in concurrent.futures.as_completed(futs):
+                fetched[futs[fut]] = fut.result()
+
+        next_frontier: list[str] = []
+        for parent_key in frontier:
+            parent = nodes_by_key[parent_key]
+            data = fetched.get(parent_key)
+            if not data or "info" not in data:
+                continue
+            info = data["info"]
+            if _clean_version(parent.get("version")) == "" and info.get("version"):
+                parent["version"] = info["version"]
+                parent["id"] = f"{parent['name']}@{parent['version']}"
+
+            if depth == max_depth:
+                continue
+
+            for child_name, child_ver in _parse_requires_dist(info.get("requires_dist")):
+                child_key = _norm_pypi_name(child_name)
+                if child_key == parent_key:
+                    continue
+                if child_key not in nodes_by_key:
+                    if len(nodes_by_key) >= max_nodes:
+                        continue
+                    nodes_by_key[child_key] = {
+                        "id": f"{child_name}@{child_ver}",
+                        "name": child_name,
+                        "version": child_ver,
+                        "direct": False,
+                        "dev": False,
+                    }
+                    next_frontier.append(child_key)
+                if (parent_key, child_key) not in seen_edge_keys:
+                    seen_edge_keys.add((parent_key, child_key))
+                    edge_keys.append((parent_key, child_key))
+
+        frontier = next_frontier
+
+    edges = [
+        {"source": nodes_by_key[src]["id"], "target": nodes_by_key[tgt]["id"]}
+        for src, tgt in edge_keys
+        if src in nodes_by_key and tgt in nodes_by_key
+    ]
+    return {"nodes": list(nodes_by_key.values()), "edges": edges}
+
 
 def fetch_registry_metadata(ecosystem: str, pkg_name: str) -> dict[str, Any]:
     """Fetches package author, latest version, and release metadata."""
@@ -456,6 +566,40 @@ def fetch_registry_metadata(ecosystem: str, pkg_name: str) -> dict[str, Any]:
 # Stage 2C: Typosquatting Heuristic
 # ---------------------------------------------------------------------------
 
+_POPULAR_CACHE: dict[str, list[str]] = {}
+
+
+def _get_popular_packages(eco: str) -> list[str]:
+    if eco in _POPULAR_CACHE:
+        return _POPULAR_CACHE[eco]
+
+    merged: list[str] = list(POPULAR_PACKAGES.get(eco, []))
+    seen = set(merged)
+    if not OFFLINE_MODE:
+        extra: list[str] = []
+        if eco == "PyPI":
+            data = _http_json(TOP_PYPI_URL, timeout=4.0)
+            extra = [
+                row["project"].strip().lower()
+                for row in ((data or {}).get("rows") or [])[:1500]
+                if isinstance(row, dict) and row.get("project")
+            ]
+        elif eco == "npm":
+            data = _http_json(TOP_NPM_URL, timeout=4.0)
+            extra = [
+                obj["package"]["name"].strip().lower()
+                for obj in ((data or {}).get("objects") or [])
+                if isinstance(obj, dict) and (obj.get("package") or {}).get("name")
+            ]
+        for name in extra:
+            if name not in seen:
+                seen.add(name)
+                merged.append(name)
+
+    _POPULAR_CACHE[eco] = merged
+    return merged
+
+
 def detect_typosquat(ecosystem: str, pkg_name: str) -> dict[str, Any] | None:
     """Checks if pkg_name suspiciously resembles a popular package."""
     eco = _normalize_ecosystem(ecosystem)
@@ -463,8 +607,8 @@ def detect_typosquat(ecosystem: str, pkg_name: str) -> dict[str, Any] | None:
     if not candidate or len(candidate) < 3:
         return None
 
-    popular_list = POPULAR_PACKAGES.get(eco, [])
-    if candidate in popular_list:
+    popular_list = _get_popular_packages(eco)
+    if candidate in set(popular_list):
         return None
 
     stripped_cand = re.sub(r"[-_.]", "", candidate)
@@ -482,6 +626,8 @@ def detect_typosquat(ecosystem: str, pkg_name: str) -> dict[str, Any] | None:
         if len(target) < 6 or len(candidate) < 6:
             continue
         max_dist = 1 if len(target) < 10 else 2
+        if abs(len(candidate) - len(target)) > max_dist:
+            continue
         dist = _levenshtein(candidate, target)
         if 0 < dist <= max_dist:
             return {
@@ -517,7 +663,7 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
     osv_map = query_osv_batch(eco, norm_nodes)
 
     registry_map: dict[str, dict[str, Any]] = {}
-    unique_names = list({n["name"] for n in norm_nodes})[:25]
+    unique_names = list({n["name"] for n in norm_nodes})[:60]
     if not OFFLINE_MODE and unique_names:
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             futs = {pool.submit(fetch_registry_metadata, eco, name): name for name in unique_names}
@@ -673,11 +819,18 @@ def _build_prompt(finding: dict[str, Any], mode: str, context: dict[str, Any] | 
     if mode == "challenge":
         return (
             "You are TraceGuard's CHALLENGE engine (technical devil's advocate). "
-            "Use ONLY the verified JSON evidence below to question assumptions and test whether this alert "
-            "could be a false alarm, unreachable in production, or a risky blind upgrade.\n"
+            "Use ONLY the verified JSON evidence below to test the developer's judgment with a realistic "
+            "devil's-advocate scenario and a 4-option multiple-choice question (checking false-positive vs "
+            "true-positive, runtime reachability, or blind-upgrade risk).\n"
             "Return valid JSON with exact keys:\n"
-            '- "verdict": 1-2 sentence devil\'s advocate assessment of real exploitability\n'
-            '- "evidence": list of 3-5 crisp bullet strings covering reachability, alternative benign explanations, concrete codebase checks to run, and blind-upgrade blast-radius warning\n\n'
+            '- "verdict": 1-2 sentence devil\'s advocate summary of the real exploitability trap\n'
+            '- "evidence": list of 2-4 crisp bullet strings citing verified facts and checks to run\n'
+            '- "challenge": object with exact keys:\n'
+            '  - "passage": 2-3 sentence scenario presenting a realistic developer assumption or edge case about this finding\n'
+            '  - "question": 1 clear question asking what the developer should conclude or do next\n'
+            '  - "options": list of exactly 4 distinct answer choices (1 correct, 3 plausible misconceptions)\n'
+            '  - "correct_index": integer 0, 1, 2, or 3 indicating the single best answer\n'
+            '  - "explanation": 1-2 sentence explanation of why the correct option is right\n\n'
             f"VERIFIED EVIDENCE:\n{evidence_blob}"
         )
 
@@ -743,30 +896,77 @@ def _deterministic_fallback(finding: dict[str, Any], mode: str) -> dict[str, Any
                     f"Check to run: `git log -S {pkg}` to see who added it and inspect its author/postinstall script.",
                     f"Blast-radius note: Swapping '{pkg}' to '{target}' without checking imports may break scripts expecting a wrapper.",
                 ],
+                "challenge": {
+                    "passage": (
+                        f"A teammate suggests ignoring the alert on '{pkg}' because a quick search shows "
+                        f"it is never imported inside your application source code (unlike '{target}')."
+                    ),
+                    "question": f"Why is 'never imported in app code' a dangerous assumption for '{pkg}'?",
+                    "options": [
+                        "Install lifecycle hooks (postinstall / setup.py) can run malicious code during package installation alone.",
+                        "Typosquatted packages automatically rewrite other installed packages during runtime imports.",
+                        "Because it is marked direct, Node/Python loads it at startup even without an import statement.",
+                        "It is actually safe to ignore as long as the version matches the popular package.",
+                    ],
+                    "correct_index": 0,
+                    "explanation": (
+                        f"Typosquats frequently execute payloads in install scripts when npm/pip installs '{pkg}', "
+                        f"even if application code never imports it. Verify provenance via git history and registry metadata before removing or swapping to '{target}'."
+                    ),
+                },
             }
+        vfunc = ev.get("vulnerable_function") or "the flagged API"
+        is_dev = exposure == "dev_only"
         return {
             "verdict": (
                 f"Although {finding.get('id')} is rated {finding.get('severity')}, "
                 + (
                     f"{pkg} is dev-only in your dependency tree and should not execute in production."
-                    if exposure == "dev_only"
-                    else f"exploitability requires untrusted input reaching {ev.get('vulnerable_function') or 'the vulnerable function'}."
+                    if is_dev
+                    else f"exploitability requires untrusted input reaching {vfunc}."
                 )
             ),
             "evidence": [
                 (
                     "Reachability: Low immediate risk — package is marked dev-only in your dependency tree."
-                    if exposure == "dev_only"
-                    else f"Reachability: {exposure.replace('_', ' ')} dependency — verify whether your code actually calls {ev.get('vulnerable_function') or 'the flagged API'}."
+                    if is_dev
+                    else f"Reachability: {exposure.replace('_', ' ')} dependency — verify whether your code actually calls {vfunc}."
                 ),
                 "Alternative explanation: The vulnerable function may exist in the package without ever being imported by your codebase.",
-                f"Check to run: Search your repo for imports of '{pkg}' and calls to {ev.get('vulnerable_function') or 'flagged methods'}.",
+                f"Check to run: Search your repo for imports of '{pkg}' and calls to {vfunc}.",
                 (
                     f"Blast-radius warning: Blindly bumping {pkg} from {ver} to {fixed} can introduce breaking API changes."
                     if fixed
                     else "Blast-radius warning: Avoid blind version bumps until compatibility is verified."
                 ),
             ],
+            "challenge": {
+                "passage": (
+                    f"Your scanner flagged {pkg}@{ver} ({finding.get('id')}, {str(finding.get('severity', 'high')).upper()}). "
+                    + (
+                        f"In your lockfile, {pkg} sits strictly under a dev-only dependency path."
+                        if is_dev
+                        else f"The advisory specifically cites {vfunc}, and you have not yet checked whether your app calls it with untrusted input."
+                    )
+                ),
+                "question": (
+                    f"Before pushing an emergency upgrade for {pkg}@{ver}, what is the strongest engineering check?"
+                ),
+                "options": [
+                    (
+                        "Confirm whether dev-only build/CI scripts expose untrusted input to it before treating it as a prod incident."
+                        if is_dev
+                        else f"Audit call sites for {vfunc} and check if untrusted input reaches it before upgrading{f' to {fixed}' if fixed else ''}."
+                    ),
+                    f"Immediately force-upgrade {pkg} in production without running tests because high-severity CVEs always execute at boot.",
+                    "Dismiss the alert permanently because lockfile hashes prevent any CVE from being exploited.",
+                    f"Delete {pkg} from the manifest right away; transitive dependencies are never needed at runtime.",
+                ],
+                "correct_index": 0,
+                "explanation": (
+                    f"Severity alone does not prove runtime exploitability. Confirming {'prod vs CI exposure' if is_dev else f'call-site reachability to {vfunc}'} prevents wasted emergency churn and breaking blind upgrades."
+                ),
+            },
         }
 
     return {
@@ -791,6 +991,30 @@ def _coerce_evidence_list(raw_evidence: Any) -> list[str]:
     return []
 
 
+def _coerce_challenge(raw: Any, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return fallback
+    passage = str(raw.get("passage") or "").strip()
+    question = str(raw.get("question") or "").strip()
+    explanation = str(raw.get("explanation") or "").strip()
+    raw_opts = raw.get("options")
+    options = [str(o).strip() for o in raw_opts] if isinstance(raw_opts, list) else []
+    options = [o for o in options if o]
+    try:
+        idx = int(raw.get("correct_index"))
+    except (TypeError, ValueError):
+        idx = -1
+    if passage and question and explanation and len(options) == 4 and 0 <= idx < 4:
+        return {
+            "passage": passage,
+            "question": question,
+            "options": options,
+            "correct_index": idx,
+            "explanation": explanation,
+        }
+    return fallback
+
+
 def investigate_finding(
     finding: dict[str, Any],
     mode: str = "explain",
@@ -807,17 +1031,17 @@ def investigate_finding(
 
     prompt = _build_prompt(finding, norm_mode, context)
     llm_result = _call_gemini_json(prompt)
+    fb = _deterministic_fallback(finding, norm_mode)
 
     if llm_result and isinstance(llm_result, dict) and llm_result.get("verdict"):
         verdict = str(llm_result["verdict"]).strip()
-        evidence = _coerce_evidence_list(llm_result.get("evidence"))
-        if not evidence:
-            evidence = _deterministic_fallback(finding, norm_mode)["evidence"]
+        evidence = _coerce_evidence_list(llm_result.get("evidence")) or fb["evidence"]
+        challenge = _coerce_challenge(llm_result.get("challenge"), fb.get("challenge")) if norm_mode == "challenge" else None
         source = "llm"
     else:
-        fb = _deterministic_fallback(finding, norm_mode)
         verdict = fb["verdict"]
         evidence = fb["evidence"]
+        challenge = fb.get("challenge") if norm_mode == "challenge" else None
         source = "fallback"
 
     return {
@@ -827,6 +1051,7 @@ def investigate_finding(
         "version": finding.get("version"),
         "verdict": verdict,
         "evidence": evidence,
+        "challenge": challenge,
         "source": source,
     }
 
@@ -896,6 +1121,7 @@ def investigate_package_in_session(
         "mode": norm_mode,
         "verdict": result["verdict"],
         "evidence": evidence,
+        "challenge": result.get("challenge"),
     }
 
 

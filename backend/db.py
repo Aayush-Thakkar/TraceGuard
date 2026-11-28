@@ -53,6 +53,16 @@ def init_db(db_path: Path | str | None = None) -> None:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS verifications (
+                session_id TEXT NOT NULL,
+                package TEXT NOT NULL,
+                status TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, package),
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
             """
         )
 
@@ -146,6 +156,67 @@ def get_investigations(session_id: str, db_path: Path | str | None = None) -> li
             "verdict": r["verdict"],
             "evidence": json.loads(r["evidence_json"]),
             "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def list_sessions(limit: int = 50, db_path: Path | str | None = None) -> list[dict]:
+    """Return recent scan sessions ordered newest first."""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, filename, ecosystem, created_at FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            "session_id": r["id"],
+            "filename": r["filename"],
+            "ecosystem": r["ecosystem"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def save_verification(
+    session_id: str,
+    package: str,
+    status: str,
+    notes: str = "",
+    db_path: Path | str | None = None,
+) -> str:
+    """Upsert a developer's verification sign-off for a package in a session."""
+    now = datetime.now(timezone.utc).isoformat()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO verifications (session_id, package, status, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, package) DO UPDATE SET
+                status = excluded.status,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+            """,
+            (session_id, package, status, notes, now),
+        )
+    return now
+
+
+def get_verifications(session_id: str, db_path: Path | str | None = None) -> list[dict]:
+    """Return all recorded verification sign-offs for a session."""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT session_id, package, status, notes, updated_at FROM verifications WHERE session_id = ? ORDER BY updated_at ASC",
+            (session_id,),
+        ).fetchall()
+    return [
+        {
+            "session_id": r["session_id"],
+            "package": r["package"],
+            "status": r["status"],
+            "notes": r["notes"],
+            "updated_at": r["updated_at"],
         }
         for r in rows
     ]
