@@ -66,9 +66,9 @@ def save_session(
     db_path: Path | str | None = None,
 ) -> None:
     now = datetime.now(timezone.utc).isoformat()
-    findings_by_pkg: dict[str, list[dict]] = {}
+    findings_by_pkg: dict[tuple[str, str], list[dict]] = {}
     for f in findings:
-        findings_by_pkg.setdefault(f["package"], []).append(f)
+        findings_by_pkg.setdefault((f["package"], f["version"]), []).append(f)
 
     with get_conn(db_path) as conn:
         conn.execute(
@@ -83,7 +83,7 @@ def save_session(
                     node["name"],
                     node["version"],
                     1 if node.get("direct") else 0,
-                    json.dumps(findings_by_pkg.get(node["name"], [])),
+                    json.dumps(findings_by_pkg.get((node["name"], node["version"] or "unspecified"), [])),
                 )
                 for node in tree.get("nodes", [])
             ],

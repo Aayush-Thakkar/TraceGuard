@@ -123,6 +123,49 @@ class BackendTests(unittest.TestCase):
         self.assertTrue(lodash_finding["reachable"])
         self.assertEqual(lodash_finding["exposure_status"], "transitive_prod")
 
+    def test_osv_and_db_keyed_by_version_no_duplicates(self):
+        lock = {
+            "name": "app",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"lodash": "4.17.21", "mocha": "^10.0.0"}},
+                "node_modules/lodash": {"version": "4.17.21"},
+                "node_modules/mocha": {"version": "10.2.0", "dependencies": {"lodash": "4.17.15"}},
+                "node_modules/mocha/node_modules/lodash": {"version": "4.17.15"},
+            },
+        }
+        with TestClient(main.app) as client:
+            res = client.post(
+                "/api/scan",
+                files={"file": ("package-lock.json", json.dumps(lock).encode("utf-8"), "application/json")},
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            lodash_findings = [f for f in data["findings"] if f["package"] == "lodash"]
+            self.assertEqual(len(lodash_findings), 1)
+            self.assertEqual(lodash_findings[0]["version"], "4.17.15")
+
+            res2 = client.get(f"/api/sessions/{data['session_id']}")
+            self.assertEqual(res2.status_code, 200)
+            session_lodash = [f for f in res2.json()["findings"] if f["package"] == "lodash"]
+            self.assertEqual(len(session_lodash), 1)
+
+    def test_typosquat_false_positives_and_input_limits(self):
+        for benign in ("debut", "reacts", "uuids"):
+            self.assertIsNone(intelligence.detect_typosquat("npm", benign))
+        self.assertIsNotNone(intelligence.detect_typosquat("npm", "crossenv"))
+
+        with TestClient(main.app) as client:
+            too_big = b"x" * (main.MAX_UPLOAD_BYTES + 1)
+            res = client.post("/api/scan", files={"file": ("requirements.txt", too_big, "text/plain")})
+            self.assertEqual(res.status_code, 413)
+
+            bad_mode = client.post(
+                "/api/investigate",
+                json={"session_id": "abc", "package": "requests", "mode": "bogus"},
+            )
+            self.assertEqual(bad_mode.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

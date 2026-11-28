@@ -1,7 +1,25 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any
+import os
+from pathlib import Path
+from typing import Any, Literal
 import uuid
+
+
+def _load_dotenv() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -77,7 +95,7 @@ class SessionResponse(BaseModel):
 class InvestigateRequest(BaseModel):
     session_id: str
     package: str
-    mode: str
+    mode: Literal["explain", "challenge", "verify"]
 
 
 class InvestigateResponse(BaseModel):
@@ -105,9 +123,14 @@ def _run_intelligence(ecosystem: str, nodes: list[dict]) -> list[dict]:
     return analyze_packages(ecosystem, nodes)
 
 
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
 @app.post("/api/scan", response_model=SessionResponse)
 async def scan_manifest(file: UploadFile = File(...)):
-    content = await file.read()
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 5 MB limit")
     filename = file.filename or "unknown"
     try:
         parsed = parse_manifest(filename, content)
@@ -117,7 +140,7 @@ async def scan_manifest(file: UploadFile = File(...)):
     session_id = uuid.uuid4().hex[:12]
     ecosystem = parsed["ecosystem"]
     tree = parsed["tree"]
-    findings = _run_intelligence(ecosystem, tree["nodes"])
+    findings = await asyncio.to_thread(_run_intelligence, ecosystem, tree["nodes"])
 
     save_session(session_id, filename, ecosystem, tree, findings)
     return {
@@ -144,7 +167,7 @@ async def investigate_package(body: InvestigateRequest):
         raise HTTPException(status_code=404, detail="Session not found")
     from intelligence import investigate_package_in_session
     try:
-        result = investigate_package_in_session(session, body.package, body.mode)
+        result = await asyncio.to_thread(investigate_package_in_session, session, body.package, body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     save_investigation(

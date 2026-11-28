@@ -38,6 +38,20 @@ from typing import Any
 # Configuration
 # ---------------------------------------------------------------------------
 
+def _load_dotenv() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
 OFFLINE_MODE = os.getenv("OFFLINE_MODE", "false").strip().lower() in ("1", "true", "yes")
 HTTP_TIMEOUT = float(os.getenv("TRACEGUARD_HTTP_TIMEOUT", "6.0"))
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
@@ -308,10 +322,10 @@ def _extract_fixed_version(vuln: dict[str, Any], pkg_name: str) -> str | None:
 # Stage 2A: OSV API Client
 # ---------------------------------------------------------------------------
 
-def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Queries OSV /v1/querybatch for all packages and hydrates full vuln details."""
     eco = _normalize_ecosystem(ecosystem)
-    results_by_pkg: dict[str, list[dict[str, Any]]] = {}
+    results_by_pkg: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     queries = []
     valid_nodes = []
@@ -331,6 +345,7 @@ def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[str, li
 
     if not batch_resp or "results" not in batch_resp:
         for n in valid_nodes:
+            pkg_key = (n["name"], n["version"])
             key = (eco, n["name"].lower())
             if key in OFFLINE_DEMO_VULNS:
                 demo_hits = []
@@ -339,16 +354,16 @@ def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[str, li
                     if not n["version"] or not fixed or _version_tuple(n["version"]) < _version_tuple(fixed):
                         demo_hits.append(v)
                 if demo_hits:
-                    results_by_pkg[n["name"]] = demo_hits
+                    results_by_pkg[pkg_key] = demo_hits
         return results_by_pkg
 
-    vuln_ids_by_pkg: dict[str, list[str]] = {}
+    vuln_ids_by_pkg: dict[tuple[str, str], list[str]] = {}
     unique_ids: set[str] = set()
     for n, res in zip(valid_nodes, batch_resp.get("results", [])):
         vulns = res.get("vulns") or []
         if vulns:
             ids = [v["id"] for v in vulns[:5] if "id" in v]
-            vuln_ids_by_pkg[n["name"]] = ids
+            vuln_ids_by_pkg[(n["name"], n["version"])] = ids
             unique_ids.update(ids)
 
     hydrated: dict[str, dict[str, Any]] = {}
@@ -364,7 +379,7 @@ def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[str, li
                 if detail:
                     hydrated[vid] = detail
 
-    for pkg_name, ids in vuln_ids_by_pkg.items():
+    for (pkg_name, pkg_ver), ids in vuln_ids_by_pkg.items():
         pkg_vulns = []
         for vid in ids:
             detail = hydrated.get(vid) or {"id": vid, "summary": f"Security advisory {vid} reported by OSV."}
@@ -381,7 +396,7 @@ def query_osv_batch(ecosystem: str, nodes: list[dict[str, Any]]) -> dict[str, li
                 "references": refs or [f"https://osv.dev/vulnerability/{vid}"],
             })
         if pkg_vulns:
-            results_by_pkg[pkg_name] = pkg_vulns
+            results_by_pkg[(pkg_name, pkg_ver)] = pkg_vulns
 
     return results_by_pkg
 
@@ -464,7 +479,9 @@ def detect_typosquat(ecosystem: str, pkg_name: str) -> dict[str, Any] | None:
                     "with separator characters removed (classic typosquat pattern)."
                 ),
             }
-        max_dist = 1 if len(target) < 7 else 2
+        if len(target) < 6 or len(candidate) < 6:
+            continue
+        max_dist = 1 if len(target) < 10 else 2
         dist = _levenshtein(candidate, target)
         if 0 < dist <= max_dist:
             return {
@@ -548,7 +565,7 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
             })
 
         # B. OSV Vulnerability findings
-        vulns = osv_map.get(pkg, [])
+        vulns = osv_map.get((pkg, ver), [])
         for v in vulns:
             findings.append({
                 "id": v["id"],
