@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Any
 import uuid
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from db import (
     get_investigations as db_get_investigations,
@@ -37,6 +38,7 @@ class TreeNode(BaseModel):
     name: str
     version: str
     direct: bool = False
+    dev: bool = False
 
 
 class TreeEdge(BaseModel):
@@ -56,7 +58,12 @@ class Finding(BaseModel):
     type: str
     severity: str
     reachable: bool
+    exposure_status: str | None = None
     summary: str
+    fixed_version: str | None = None
+    references: list[str] = Field(default_factory=list)
+    registry: dict[str, Any] = Field(default_factory=dict)
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 class SessionResponse(BaseModel):

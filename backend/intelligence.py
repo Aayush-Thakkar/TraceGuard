@@ -513,7 +513,14 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
         pkg = node["name"]
         ver = node["version"]
         reg = registry_map.get(pkg, {"registry": eco, "available": False})
-        is_reachable = bool(node["direct"] and not node["dev"])
+        if node["dev"]:
+            exposure_status = "dev_only"
+        elif node["direct"]:
+            exposure_status = "direct_prod"
+        else:
+            exposure_status = "transitive_prod"
+        # Reachable in production unless dev-only; runtime call-graph is not yet analyzed.
+        is_reachable = not node["dev"]
 
         # A. Typosquatting check
         typo = detect_typosquat(eco, pkg)
@@ -522,9 +529,10 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
                 "id": f"TYPOSQUAT-{pkg}",
                 "package": pkg,
                 "version": ver or "unspecified",
-                "type": "TYPOSQUAT",
-                "severity": "CRITICAL",
+                "type": "typosquat",
+                "severity": "critical",
                 "reachable": True,
+                "exposure_status": exposure_status,
                 "summary": typo["reason"],
                 "fixed_version": None,
                 "references": [reg.get("homepage")] if reg.get("homepage") else [],
@@ -535,23 +543,21 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
                     "edit_distance": typo["edit_distance"],
                     "ecosystem": eco,
                     "direct_dependency": node["direct"],
+                    "dev_only": node["dev"],
                 },
             })
 
         # B. OSV Vulnerability findings
         vulns = osv_map.get(pkg, [])
         for v in vulns:
-            vuln_reachable = is_reachable
-            if pkg.lower() == "lodash" and (not node["direct"] or node["dev"]):
-                vuln_reachable = False
-
             findings.append({
                 "id": v["id"],
                 "package": pkg,
                 "version": ver or "unspecified",
-                "type": "CVE",
-                "severity": v["severity"],
-                "reachable": vuln_reachable,
+                "type": "cve",
+                "severity": str(v["severity"]).lower(),
+                "reachable": is_reachable,
+                "exposure_status": exposure_status,
                 "summary": v["summary"],
                 "fixed_version": v.get("fixed_version"),
                 "references": v.get("references", []),
@@ -579,9 +585,10 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
                     "id": f"OUTDATED-{pkg}",
                     "package": pkg,
                     "version": ver,
-                    "type": "OUTDATED",
-                    "severity": "LOW",
+                    "type": "outdated",
+                    "severity": "low",
                     "reachable": is_reachable,
+                    "exposure_status": exposure_status,
                     "summary": (
                         f"{pkg} is pinned at {ver}, which is behind the latest major "
                         f"release {latest}. Review changelog before upgrading to avoid breaking API changes."
@@ -597,7 +604,7 @@ def analyze_packages(ecosystem: str, nodes: list[Any]) -> list[dict[str, Any]]:
                     },
                 })
 
-    order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     findings.sort(key=lambda f: (order.get(f["severity"], 4), f["package"]))
     return findings
 
@@ -670,13 +677,14 @@ def _build_prompt(finding: dict[str, Any], mode: str, context: dict[str, Any] | 
 def _deterministic_fallback(finding: dict[str, Any], mode: str) -> dict[str, Any]:
     pkg = finding.get("package", "unknown")
     ver = finding.get("version", "unspecified")
-    ftype = finding.get("type", "CVE")
+    ftype = str(finding.get("type", "cve")).lower()
     ev = finding.get("evidence") or {}
     fixed = finding.get("fixed_version") or ev.get("fixed_version")
     reachable = finding.get("reachable", True)
+    exposure = finding.get("exposure_status") or ("dev_only" if not reachable else "direct_prod")
 
     if mode == "explain":
-        if ftype == "TYPOSQUAT":
+        if ftype == "typosquat":
             target = ev.get("suspected_target", "a popular package")
             return {
                 "verdict": (
@@ -705,7 +713,7 @@ def _deterministic_fallback(finding: dict[str, Any], mode: str) -> dict[str, Any
         }
 
     if mode == "challenge":
-        if ftype == "TYPOSQUAT":
+        if ftype == "typosquat":
             target = ev.get("suspected_target", "a popular package")
             return {
                 "verdict": (
@@ -723,16 +731,16 @@ def _deterministic_fallback(finding: dict[str, Any], mode: str) -> dict[str, Any
             "verdict": (
                 f"Although {finding.get('id')} is rated {finding.get('severity')}, "
                 + (
-                    f"{pkg} is a transitive/non-direct dependency and may never execute in production."
-                    if not reachable
+                    f"{pkg} is dev-only in your dependency tree and should not execute in production."
+                    if exposure == "dev_only"
                     else f"exploitability requires untrusted input reaching {ev.get('vulnerable_function') or 'the vulnerable function'}."
                 )
             ),
             "evidence": [
                 (
-                    "Reachability: Low immediate risk — package is transitive/dev-only in your dependency tree."
-                    if not reachable
-                    else f"Reachability: Direct dependency — verify whether your code actually calls {ev.get('vulnerable_function') or 'the flagged API'}."
+                    "Reachability: Low immediate risk — package is marked dev-only in your dependency tree."
+                    if exposure == "dev_only"
+                    else f"Reachability: {exposure.replace('_', ' ')} dependency — verify whether your code actually calls {ev.get('vulnerable_function') or 'the flagged API'}."
                 ),
                 "Alternative explanation: The vulnerable function may exist in the package without ever being imported by your codebase.",
                 f"Check to run: Search your repo for imports of '{pkg}' and calls to {ev.get('vulnerable_function') or 'flagged methods'}.",
